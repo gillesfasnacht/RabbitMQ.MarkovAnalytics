@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="RabbitMQ.MarkovAnalytics.ApiService/RabbitMQ.MarkovAnalytics.ApiService.csproj" />
+  <Project Path="RabbitMQ.MarkovAnalytics.AppHost/RabbitMQ.MarkovAnalytics.AppHost.csproj" />
+  <Project Path="RabbitMQ.MarkovAnalytics.ServiceDefaults/RabbitMQ.MarkovAnalytics.ServiceDefaults.csproj" />
+  <Project Path="RabbitMQ.MarkovAnalytics.Web/RabbitMQ.MarkovAnalytics.Web.csproj" />
+</Solution>

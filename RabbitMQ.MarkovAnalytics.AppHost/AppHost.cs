@@ -1,0 +1,122 @@
+using RabbitMQ.MarkovAnalytics.AppHost.OpenTelemetryCollector;
+
+var builder = DistributedApplication.CreateBuilder(args);
+
+// dotnet new generates a stable volume ID for each new solution.
+// The unexpanded marker keeps the reference project's existing volume names.
+const string generatedVolumeId = "e091f1325c0649b199ba7183e0984bbd";
+var volumePrefix = Guid.TryParseExact(generatedVolumeId, "N", out var volumeId)
+    ? $"aspire-{volumeId:N}-"
+    : string.Empty;
+var lokiVolumeName = $"{volumePrefix}loki-data";
+
+var cache = builder.AddRedis("cache");
+
+// --- 1. CONFIGURATION FILES ---
+//
+// The configuration files for Loki, Tempo, Prometheus, OpenTelemetry Collector and Grafana are
+// located in the "config" directory of the AppHost project.
+//
+var lokiConfigPath = Path.GetFullPath(Path.Combine(builder.AppHostDirectory, "config", "loki", "loki-config.yml"));
+var tempoConfigPath = Path.GetFullPath(Path.Combine(builder.AppHostDirectory, "config", "tempo", "tempo-config.yml"));
+var prometheusConfigPath = Path.GetFullPath(Path.Combine(builder.AppHostDirectory, "config", "prometheus", "prometheus.yml"));
+var otelCollectorConfigPath = Path.GetFullPath(Path.Combine(builder.AppHostDirectory, "config", "otelcollector", "otel-config.yml"));
+var grafanaConfigDirectory = Path.Combine(builder.AppHostDirectory, "config", "grafana");
+
+// --- 2. LOKI (Storage) ---
+//
+// Prepare the named volume for Loki's non-root user (including existing empty volumes).
+// This is required because the Loki container runs as a non-root user (UID 10001).
+// The init container will change the ownership of the volume to UID 10001 before Loki starts.
+//
+var lokiStorageInit = builder.AddContainer("loki-storage-init", "mcr.microsoft.com/azurelinux/base/core", "3.0")
+    .WithVolume(lokiVolumeName, "/var/loki")
+    .WithEntrypoint("/usr/bin/chown")
+    .WithArgs("10001:10001", "/var/loki");
+
+// --- 3. LOKI (Logs) ---
+//
+// Loki repository : https://github.com/grafana/loki/releases
+//
+var loki = builder.AddContainer("loki", "grafana/loki", "3.7.9")
+    .WithBindMount(lokiConfigPath,"/etc/loki/loki-config.yml", isReadOnly: true)
+    .WithVolume(lokiVolumeName, "/var/loki")
+    .WithArgs("-config.file=/etc/loki/loki-config.yml")
+    .WithHttpEndpoint(3100, targetPort: 3100, name: "http")
+    .WithHttpHealthCheck("/ready", endpointName: "http")
+    .WaitForCompletion(lokiStorageInit);
+
+// --- 4. TEMPO (Traces) ---
+//
+// Tempo repository : https://github.com/grafana/tempo/releases
+//
+var tempo = builder.AddContainer("tempo", "grafana/tempo", "3.0.5")
+    .WithBindMount(tempoConfigPath,"/etc/tempo/tempo-config.yml", isReadOnly: true)
+    .WithVolume($"{volumePrefix}tempo-data", "/var/tempo")
+    .WithArgs("-config.file=/etc/tempo/tempo-config.yml")
+    .WithHttpEndpoint(port: 3200, targetPort: 3200, name: "http")
+    .WithEndpoint(targetPort: 4317, name: "otlp-grpc", scheme: "http")
+    .WithHttpEndpoint(targetPort: 4318, name: "otlp-http")
+    .WithHttpHealthCheck("/ready", endpointName: "http")
+    .WaitFor(loki);
+
+// --- 5. PROMETHEUS (Metrics) ---
+//
+// Prometheus repository : https://github.com/prometheus/prometheus/releases
+//
+var prometheus = builder.AddContainer("prometheus", "prom/prometheus", "v3.13.5")
+    .WithBindMount(prometheusConfigPath, "/etc/prometheus/prometheus.yml", isReadOnly: true)
+    .WithVolume($"{volumePrefix}prometheus-data", "/prometheus")
+    .WithHttpEndpoint(port: 9090, targetPort: 9090)
+    .WithArgs("--config.file=/etc/prometheus/prometheus.yml", "--web.enable-otlp-receiver", "--web.enable-remote-write-receiver", "--enable-feature=exemplar-storage")
+    .WithUrlForEndpoint("http", u => u.DisplayText = "Prometheus Dashboard")
+    .WithHttpHealthCheck("/-/ready", endpointName: "http")
+    .WaitFor(tempo);
+
+// --- 6. OPENTELEMETRY COLLECTOR version 0.161.0 (Optimised for full OTLP protocole) ---
+//
+// OpenTelemetry Collector repository : https://github.com/open-telemetry/opentelemetry-collector/releases
+//
+var otelCollector = builder.AddOpenTelemetryCollector(name: "otel-collector", configFileLocation: otelCollectorConfigPath)
+    .WaitFor(loki)
+    .WaitFor(tempo)
+    .WaitFor(prometheus);
+
+// --- 7. GRAFANA ---
+//
+// Grafana repository : https://github.com/grafana/grafana/releases
+//
+var grafana = builder.AddContainer("grafana", "grafana/grafana", "13.2.5")
+    .WithBindMount(Path.Combine(grafanaConfigDirectory, "grafana.ini"), "/etc/grafana/grafana.ini", isReadOnly: true)
+    .WithBindMount(Path.Combine(grafanaConfigDirectory, "datasource.yml"), "/etc/grafana/provisioning/datasources/datasource.yml", isReadOnly: true)
+    .WithBindMount(Path.Combine(grafanaConfigDirectory, "dashboard.yml"), "/etc/grafana/provisioning/dashboards/dashboard.yml", isReadOnly: true)
+    .WithBindMount(Path.Combine(grafanaConfigDirectory, "dashboard", "ASP.NET-Core.json"), "/etc/grafana/provisioning/dashboards/ASP.NET-Core.json", isReadOnly: true)
+    .WithBindMount(Path.Combine(grafanaConfigDirectory, "dashboard", "ASP.NET-Core-Endpoint.json"), "/etc/grafana/provisioning/dashboards/ASP.NET-Core-Endpoint.json", isReadOnly: true)
+    .WithBindMount(Path.Combine(grafanaConfigDirectory, "dashboard", "ASP.NET-Core-Logs.json"), "/etc/grafana/provisioning/dashboards/ASP.NET-Core-Logs.json")
+    .WithBindMount(Path.Combine(grafanaConfigDirectory, "dashboard", "opentelemetry-collector_rev31.json"), "/etc/grafana/provisioning/dashboards/opentelemetry-collector_rev31.json", isReadOnly: true)
+    .WithVolume($"{volumePrefix}grafana-data", "/var/lib/grafana/")
+    .WithContainerRuntimeArgs("--user", "0") // <--- C'est cette ligne qui donne les droits root dans le conteneur en cas de erreur avec Gestionaire de conteneurs Windows.
+    .WithHttpEndpoint(port: 3000, targetPort: 3000)
+    .WithUrlForEndpoint("http", u => u.DisplayText = "Grafana Dashboard")
+    .WithHttpHealthCheck("/api/health", endpointName: "http")
+    .WaitFor(prometheus)
+    .WaitFor(otelCollector)
+    .WaitFor(tempo);
+
+// --- 8. API Service ---
+//
+var apiService = builder.AddDotnetProject("apiservice", "../RabbitMQ.MarkovAnalytics.ApiService/RabbitMQ.MarkovAnalytics.ApiService.csproj")
+    .WithHttpHealthCheck("/health")
+    .WaitFor(otelCollector);
+
+// --- 9. Web Frontend ---
+//
+builder.AddDotnetProject("webfrontend", "../RabbitMQ.MarkovAnalytics.Web/RabbitMQ.MarkovAnalytics.Web.csproj")
+    .WithExternalHttpEndpoints()
+    .WithHttpHealthCheck("/health")
+    .WithReference(cache)
+    .WaitFor(cache)
+    .WithReference(apiService)
+    .WaitFor(apiService);
+
+builder.Build().Run();

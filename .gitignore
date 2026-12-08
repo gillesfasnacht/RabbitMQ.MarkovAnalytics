@@ -1,0 +1,23 @@
+# .NET build and test output
+[Bb]in/
+[Oo]bj/
+[Tt]est[Rr]esults/
+*.binlog
+
+# Visual Studio and local publish settings
+.vs/
+*.user
+*.suo
+*.pubxml.user
+
+# Aspire local runtime state and logs
+.aspire/state/
+.aspire/logs/
+
+# Local environment variables and certificates
+.env
+.env.*
+!.env.example
+!.env.sample
+*.pfx
+*.p12

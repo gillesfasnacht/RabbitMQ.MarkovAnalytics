@@ -1,0 +1,57 @@
+global:
+  scrape_interval: 15s # By default, scrape targets every 15 seconds.
+
+  # Attach these labels to any time series or alerts when communicating with
+  # external systems (federation, remote storage, Alertmanager).
+  #external_labels:
+  #  monitor: 'codelab-monitor'
+
+# Specify the storage configuration for Prometheus, including exemplar storage settings.
+storage:
+  tsdb:
+    retention:
+      time: 15d  
+  exemplars:
+    max_exemplars: 100000
+
+# A scrape configuration containing exactly one endpoint to scrape:
+# Here it's Prometheus itself.
+scrape_configs:
+  # The job name is added as a label `job=<job_name>` to any timeseries scraped from this config.
+  - job_name: 'prometheus'
+
+    # Override the global default and scrape targets from this job every 5 seconds.
+    scrape_interval: 5s 
+    static_configs:
+      - targets: ['prometheus:9090'] 
+  
+  # OpenTelemetry Collector Metrics
+  - job_name: "otel-collector"
+  
+    # Override the global default and scrape targets from this job every 10 seconds.
+    scrape_interval: 10s
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["otel-collector:8888"]
+  
+  # OpenTelemetry Collector
+  # - job_name: 'otel-collector'
+  
+  #   # Override the global default and scrape targets from this job every 5 seconds.
+  #   scrape_interval: 5s
+  #   static_configs:
+  #     # What you see is the container name of the otel-collector service in docker-compose.yml or un AspireApp.AppHost project. 
+  #     # It is not the host name of the machine where the container is running. 
+  #     # The otel-collector service is running in a container and it is reachable by its container name from other containers in the same docker network.  
+  #     - targets: ['otel-collector:8889']
+
+  # RabbitMq
+  # - job_name: "rabbitmq"
+  
+  #   # Override the global default and scrape targets from this job every 5 seconds.
+  #   scrape_interval: 5s
+  #   static_configs:
+  #     # What you see is the container name of the rabbitmq service in docker-compose.yml or un AspireApp.AppHost project. 
+  #     # It is not the host name of the machine where the container is running. 
+  #     # The rabbitmq service is running in a container and it is reachable by its container name from other containers in the same docker network.  
+  #     - targets: ["rabbitmq:15692"]
