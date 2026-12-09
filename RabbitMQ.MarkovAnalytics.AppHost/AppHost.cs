@@ -12,6 +12,15 @@ var lokiVolumeName = $"{volumePrefix}loki-data";
 
 var cache = builder.AddRedis("cache");
 
+// --- 0. RABBITMQ BROKER ---
+//
+var rabbitmqUser = builder.AddParameter("rabbitmq-admin-user");
+var rabbitmqPassword = builder.AddParameter("rabbitmq-admin-password", secret: true);
+
+var rabbitmq = builder.AddRabbitMQ("rabbitmq", userName: rabbitmqUser, password: rabbitmqPassword)
+    .WithManagementPlugin()
+    .WithDataVolume($"{volumePrefix}rabbitmq-data");
+
 // --- 1. CONFIGURATION FILES ---
 //
 // The configuration files for Loki, Tempo, Prometheus, OpenTelemetry Collector and Grafana are
