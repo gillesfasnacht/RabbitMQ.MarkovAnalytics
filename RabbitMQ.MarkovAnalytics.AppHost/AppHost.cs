@@ -128,4 +128,18 @@ builder.AddDotnetProject("webfrontend", "../RabbitMQ.MarkovAnalytics.Web/RabbitM
     .WithReference(apiService)
     .WaitFor(apiService);
 
+// --- 10. RabbitMQ Producer ---
+//
+var producer = builder.AddDotnetProject("producer", "../RabbitMQ.MarkovAnalytics.Producer/RabbitMQ.MarkovAnalytics.Producer.csproj")
+    .WithReference(rabbitmq)
+    .WaitFor(rabbitmq)
+    .WaitFor(otelCollector);
+
+// --- 11. RabbitMQ Consumer ---
+
+var consumer = builder.AddDotnetProject("consumer", "../RabbitMQ.MarkovAnalytics.Consumer/RabbitMQ.MarkovAnalytics.Consumer.csproj")
+    .WithReference(rabbitmq)
+    .WaitFor(rabbitmq)
+    .WaitFor(otelCollector); 
+
 builder.Build().Run();
