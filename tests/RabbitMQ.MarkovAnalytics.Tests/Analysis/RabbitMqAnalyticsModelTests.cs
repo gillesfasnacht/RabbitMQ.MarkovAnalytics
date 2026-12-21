@@ -1,0 +1,149 @@
+﻿using RabbitMQ.MarkovAnalytics.Engine.Analysis;
+using RabbitMQ.MarkovAnalytics.Engine.Markov;
+using RabbitMQ.MarkovAnalytics.Engine.Queueing;
+using Xunit;
+
+namespace RabbitMQ.MarkovAnalytics.Tests.Analysis
+{
+    public sealed class RabbitMqAnalyticsModelTests
+    {
+        private readonly RabbitMqAnalyticsModel _model = new();
+
+        private static RabbitMqAnalyticsParameters CreateParameters(
+            double arrivalRate = 180.0,
+            double retryProbability = 0.02,
+            long initialSystemMessages = 10,
+            int queueThreshold = 20,
+            double targetUtilization = 0.80,
+            double horizonSeconds = 1.0)
+        {
+            return new RabbitMqAnalyticsParameters(
+                Load: new RetryAwareLoadParameters(
+                    InitialArrivalRate: arrivalRate,
+                    ServiceRatePerConsumer: 35.5,
+                    ConsumerCount: 6,
+                    Lifecycle: new MessageLifecycleParameters(
+                        RetryProbability: retryProbability,
+                        FailureProbability: 0.01,
+                        MaxRetries: 3)),
+                InitialSystemMessages: initialSystemMessages,
+                QueueThreshold: queueThreshold,
+                PredictionHorizon:
+                    TimeSpan.FromSeconds(horizonSeconds),
+                TargetUtilization: targetUtilization);
+        }
+
+        [Fact]
+        public void Calculate_StableSystem_AggregatesModels()
+        {
+            var result = _model.Calculate(CreateParameters());
+
+            Assert.True(result.IsStable);
+
+            Assert.Equal(183.67344, result.Load.EffectiveArrivalRate, 8);
+            Assert.Equal(result.Load.EffectiveArrivalRate, result.Queueing.Parameters.ArrivalRate);
+            Assert.Equal(result.Load.EffectiveArrivalRate, result.BacklogRisk.Parameters.ArrivalRate);
+
+            Assert.NotNull(result.Queueing.StationaryMetrics);
+            Assert.NotNull(result.StationaryBacklogProbability);
+
+            Assert.Equal(6, result.MinimumConsumerCount);
+            Assert.Equal(7, result.RecommendedConsumerCount);
+            Assert.Equal(1, result.AdditionalConsumersRequired);
+
+            Assert.True(result.IsTargetUtilizationExceeded);
+
+            var expectedProbability = result.Queueing.StationaryMetrics!.ProbabilityOfWaiting * Math.Pow(result.Queueing.TrafficIntensity, 20);
+
+            Assert.Equal(expectedProbability, result.StationaryBacklogProbability!.Value, 10);
+        }
+
+        [Fact]
+        public void Calculate_UnstableSystem_StillPredictsBacklog()
+        {
+            var result = _model.Calculate(CreateParameters(retryProbability: 0.20));
+
+            Assert.False(result.IsStable);
+
+            Assert.Null(result.Queueing.StationaryMetrics);
+            Assert.Null(result.StationaryBacklogProbability);
+
+            Assert.Equal(7, result.MinimumConsumerCount);
+            Assert.Equal(8, result.RecommendedConsumerCount);
+            Assert.Equal(2, result.AdditionalConsumersRequired);
+
+            Assert.InRange(result.BacklogRisk.Probability, 0.0, 1.0);
+        }
+
+        [Fact]
+        public void Calculate_ThresholdAlreadyReached()
+        {
+            var result = _model.Calculate(CreateParameters(initialSystemMessages: 26, queueThreshold: 20));
+
+            Assert.Equal(1.0, result.BacklogRisk.Probability);
+        }
+
+        [Fact]
+        public void Calculate_WithoutArrivals()
+        {
+            var result = _model.Calculate(CreateParameters(arrivalRate: 0.0, initialSystemMessages: 0));
+
+            Assert.True(result.IsStable);
+
+            Assert.Equal(0.0, result.Load.EffectiveArrivalRate);
+            Assert.Equal(0.0, result.Queueing.TrafficIntensity);
+            Assert.Equal(0.0, result.BacklogRisk.Probability);
+
+            Assert.Equal(0.0, result.StationaryBacklogProbability!.Value);
+
+            Assert.Equal(1, result.MinimumConsumerCount);
+            Assert.Equal(1, result.RecommendedConsumerCount);
+            Assert.Equal(0, result.AdditionalConsumersRequired);
+        }
+
+        [Fact]
+        public void Calculate_ZeroPredictionHorizon()
+        {
+            var result = _model.Calculate(CreateParameters(horizonSeconds: 0.0));
+
+            Assert.Equal(0.0, result.BacklogRisk.Probability);
+            Assert.True(result.StationaryBacklogProbability!.Value > 0.0);
+        }
+
+        [Fact]
+        public void Calculate_WithoutRetries_MatchesDirectMmcModel()
+        {
+            var result = _model.Calculate(CreateParameters(retryProbability: 0.0));
+            var directModel = new MmcQueueingModel();
+            var expected = directModel.Calculate(new MmcParameters(ArrivalRate: 180.0, ServiceRate: 35.5, ConsumerCount: 6));
+
+            Assert.Equal(expected, result.Queueing);
+        }
+
+        [Fact]
+        public void Calculate_CancellationRequested_Throws()
+        {
+            using var cancellationTokenSource = new CancellationTokenSource();
+
+            cancellationTokenSource.Cancel();
+
+            Assert.Throws<OperationCanceledException>(() => _model.Calculate(CreateParameters(), cancellationToken: cancellationTokenSource.Token));
+        }
+
+        [Fact]
+        public void Calculate_ComputationBudgetExceeded_Throws()
+        {
+            Assert.Throws<InvalidOperationException>(() => _model.Calculate(CreateParameters(), maxStateUpdates: 1));
+        }
+
+        [Theory]
+        [InlineData(0.0)]
+        [InlineData(1.0)]
+        [InlineData(-0.5)]
+        [InlineData(double.NaN)]
+        public void Calculate_InvalidTargetUtilization_Throws(double targetUtilization)
+        {
+            Assert.Throws<ArgumentOutOfRangeException>(() => _model.Calculate(CreateParameters(targetUtilization: targetUtilization)));
+        }
+    }
+}
