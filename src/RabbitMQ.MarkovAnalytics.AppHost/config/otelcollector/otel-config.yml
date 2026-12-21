@@ -10,6 +10,15 @@ receivers:
       http:
         endpoint: 0.0.0.0:4318
 
+  # 👉 On configure le scraping Prometheus DIRECTEMENT dans l'OTEL Collector
+  prometheus/rabbitmq:
+    config:
+      scrape_configs:
+        - job_name: 'rabbitmq'
+          scrape_interval: 5s
+          static_configs:
+            - targets: ['rabbitmq:15692']
+  
 processors:
   transform/service_names:
     error_mode: ignore
@@ -64,7 +73,7 @@ service:
       processors: [transform/service_names]
       exporters: [otlp_grpc/aspire, otlp_http/traces]
     metrics:
-      receivers: [otlp]
+      receivers: [otlp, prometheus/rabbitmq]
       exporters: [otlp_grpc/aspire, otlp_http/metrics]
     logs:
       receivers: [otlp]

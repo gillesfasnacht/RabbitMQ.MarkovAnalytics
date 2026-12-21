@@ -1,11 +1,23 @@
 <Solution>
-  <Project Path="D:/Incubateur-IA/RabbitMQ.MarkovAnalytics/RabbitMQ.MarkovAnalytics.ApiService/RabbitMQ.MarkovAnalytics.ApiService.csproj" />
-  <Project Path="D:/Incubateur-IA/RabbitMQ.MarkovAnalytics/RabbitMQ.MarkovAnalytics.AppHost/RabbitMQ.MarkovAnalytics.AppHost.csproj" />
-  <Project Path="D:/Incubateur-IA/RabbitMQ.MarkovAnalytics/RabbitMQ.MarkovAnalytics.Contracts/RabbitMQ.MarkovAnalytics.Contracts.csproj" Id="a7f30b6e-0fc0-42f0-801a-c0d89d6e4a39" />
-  <Project Path="D:/Incubateur-IA/RabbitMQ.MarkovAnalytics/RabbitMQ.MarkovAnalytics.ServiceDefaults/RabbitMQ.MarkovAnalytics.ServiceDefaults.csproj" />
-  <Project Path="D:/Incubateur-IA/RabbitMQ.MarkovAnalytics/RabbitMQ.MarkovAnalytics.Web/RabbitMQ.MarkovAnalytics.Web.csproj" />
-  <Project Path="RabbitMQ.MarkovAnalytics.Consumer/RabbitMQ.MarkovAnalytics.Consumer.csproj" />
-  <Project Path="RabbitMQ.MarkovAnalytics.Messaging/RabbitMQ.MarkovAnalytics.Messaging.csproj" Id="85c9fb84-d6a1-4861-a3b4-925b4570eeca" />
-  <Project Path="RabbitMQ.MarkovAnalytics.Producer/RabbitMQ.MarkovAnalytics.Producer.csproj" />
-  <Project Path="RabbitMQ.MarkovAnalytics.Statistics/RabbitMQ.MarkovAnalytics.Statistics.csproj" />
+  <!-- Dossier virtuel pour le code source -->
+  <Folder Name="/src/">
+    <Project Path="src/RabbitMQ.MarkovAnalytics.ApiService/RabbitMQ.MarkovAnalytics.ApiService.csproj" />
+    <Project Path="src/RabbitMQ.MarkovAnalytics.AppHost/RabbitMQ.MarkovAnalytics.AppHost.csproj" />
+    <Project Path="src/RabbitMQ.MarkovAnalytics.Contracts/RabbitMQ.MarkovAnalytics.Contracts.csproj" />
+    <Project Path="src/RabbitMQ.MarkovAnalytics.ServiceDefaults/RabbitMQ.MarkovAnalytics.ServiceDefaults.csproj" />
+    <Project Path="src/RabbitMQ.MarkovAnalytics.Web/RabbitMQ.MarkovAnalytics.Web.csproj" />
+    <Project Path="src/RabbitMQ.MarkovAnalytics.Consumer/RabbitMQ.MarkovAnalytics.Consumer.csproj" />
+    <Project Path="src/RabbitMQ.MarkovAnalytics.Engine/RabbitMQ.MarkovAnalytics.Engine.csproj" />
+    <Project Path="src/RabbitMQ.MarkovAnalytics.Messaging/RabbitMQ.MarkovAnalytics.Messaging.csproj" />
+    <Project Path="src/RabbitMQ.MarkovAnalytics.Producer/RabbitMQ.MarkovAnalytics.Producer.csproj" />
+    <Project Path="src/RabbitMQ.MarkovAnalytics.Statistics/RabbitMQ.MarkovAnalytics.Statistics.csproj" />
+  </Folder>
+
+  <!-- Dossier virtuel pour les tests -->
+  <Folder Name="/tests/">
+    <File Path="tests/Directory.Build.props" />
+    <File Path="tests/Directory.Build.targets" />
+    <File Path="tests/test.runsettings" />
+    <Project Path="tests/RabbitMQ.MarkovAnalytics.Tests/RabbitMQ.MarkovAnalytics.Tests.csproj" />
+  </Folder>
 </Solution>
