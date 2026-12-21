@@ -15,7 +15,8 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Prediction
                 new MmcParameters(180, 35.5, 6),
                 initialSystemMessages: 56,
                 queueThreshold: 50,
-                horizon: TimeSpan.FromMinutes(5));
+                horizon: TimeSpan.FromMinutes(5),
+                cancellationToken: TestContext.Current.CancellationToken);
 
             Assert.Equal(1.0, result.Probability);
         }
@@ -27,7 +28,8 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Prediction
                 new MmcParameters(180, 35.5, 6),
                 initialSystemMessages: 6,
                 queueThreshold: 50,
-                horizon: TimeSpan.Zero);
+                horizon: TimeSpan.Zero,
+                cancellationToken: TestContext.Current.CancellationToken);
 
             Assert.Equal(0.0, result.Probability);
         }
@@ -39,7 +41,8 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Prediction
                 new MmcParameters(0, 35.5, 6),
                 initialSystemMessages: 6,
                 queueThreshold: 50,
-                horizon: TimeSpan.FromMinutes(5));
+                horizon: TimeSpan.FromMinutes(5),
+                cancellationToken: TestContext.Current.CancellationToken);
 
             Assert.Equal(0.0, result.Probability);
         }
@@ -51,7 +54,8 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Prediction
                 new MmcParameters(1, 1, 1),
                 initialSystemMessages: 0,
                 queueThreshold: 1,
-                horizon: TimeSpan.FromSeconds(1));
+                horizon: TimeSpan.FromSeconds(1),
+                cancellationToken: TestContext.Current.CancellationToken);
 
             // Independent analytical solution for
             // a CTMC with two transient states
@@ -74,7 +78,8 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Prediction
                 new MmcParameters(180, 35.5, 6),
                 initialSystemMessages: 6,
                 queueThreshold: 50,
-                horizon: TimeSpan.FromMinutes(5));
+                horizon: TimeSpan.FromMinutes(5),
+                cancellationToken: TestContext.Current.CancellationToken);
 
             Assert.Equal(0.187504944, result.Probability, 8);
             Assert.True(result.PoissonTruncationErrorBound <= 1e-10);
@@ -85,8 +90,8 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Prediction
         {
             var parameters = new MmcParameters(180, 35.5, 6);
 
-            var shortResult = _model.Calculate(parameters, 6, 50, TimeSpan.FromSeconds(5));
-            var longResult = _model.Calculate(parameters, 6, 50, TimeSpan.FromMinutes(1));
+            var shortResult = _model.Calculate(parameters, 6, 50, TimeSpan.FromSeconds(5), cancellationToken: TestContext.Current.CancellationToken);
+            var longResult = _model.Calculate(parameters, 6, 50, TimeSpan.FromMinutes(1), cancellationToken: TestContext.Current.CancellationToken);
 
             Assert.True(longResult.Probability >= shortResult.Probability);
         }
@@ -100,13 +105,15 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Prediction
                 parameters,
                 6,
                 20,
-                TimeSpan.FromSeconds(10));
+                TimeSpan.FromSeconds(10),
+                cancellationToken: TestContext.Current.CancellationToken);
 
             var highThreshold = _model.Calculate(
                 parameters,
                 6,
                 50,
-                TimeSpan.FromSeconds(10));
+                TimeSpan.FromSeconds(10),
+                cancellationToken: TestContext.Current.CancellationToken);
 
             Assert.True(
                 lowThreshold.Probability
@@ -120,7 +127,8 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Prediction
                 new MmcParameters(180, 35.5, 4),
                 initialSystemMessages: 4,
                 queueThreshold: 50,
-                horizon: TimeSpan.FromSeconds(5));
+                horizon: TimeSpan.FromSeconds(5),
+                cancellationToken: TestContext.Current.CancellationToken);
 
             Assert.True(result.Probability > 0.999);
 
@@ -138,7 +146,8 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Prediction
                     new MmcParameters(180, 35.5, 6),
                     initialSystemMessages: 6,
                     queueThreshold: 0,
-                    horizon: TimeSpan.FromSeconds(10)));
+                    horizon: TimeSpan.FromSeconds(10),
+                    cancellationToken: TestContext.Current.CancellationToken));
         }
 
         [Fact]
@@ -150,7 +159,8 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Prediction
                     initialSystemMessages: 6,
                     queueThreshold: 50,
                     horizon: TimeSpan.FromSeconds(10),
-                    maxStateUpdates: 10));
+                    maxStateUpdates: 10,
+                    cancellationToken: TestContext.Current.CancellationToken));
         }
     }
 }

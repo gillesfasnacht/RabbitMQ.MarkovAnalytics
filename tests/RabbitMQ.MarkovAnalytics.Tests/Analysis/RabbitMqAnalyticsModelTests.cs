@@ -36,7 +36,7 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Analysis
         [Fact]
         public void Calculate_StableSystem_AggregatesModels()
         {
-            var result = _model.Calculate(CreateParameters());
+            var result = _model.Calculate(CreateParameters(), cancellationToken: TestContext.Current.CancellationToken);
 
             Assert.True(result.IsStable);
 
@@ -61,7 +61,7 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Analysis
         [Fact]
         public void Calculate_UnstableSystem_StillPredictsBacklog()
         {
-            var result = _model.Calculate(CreateParameters(retryProbability: 0.20));
+            var result = _model.Calculate(CreateParameters(retryProbability: 0.20), cancellationToken: TestContext.Current.CancellationToken);
 
             Assert.False(result.IsStable);
 
@@ -78,7 +78,7 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Analysis
         [Fact]
         public void Calculate_ThresholdAlreadyReached()
         {
-            var result = _model.Calculate(CreateParameters(initialSystemMessages: 26, queueThreshold: 20));
+            var result = _model.Calculate(CreateParameters(initialSystemMessages: 26, queueThreshold: 20), cancellationToken: TestContext.Current.CancellationToken);
 
             Assert.Equal(1.0, result.BacklogRisk.Probability);
         }
@@ -86,7 +86,7 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Analysis
         [Fact]
         public void Calculate_WithoutArrivals()
         {
-            var result = _model.Calculate(CreateParameters(arrivalRate: 0.0, initialSystemMessages: 0));
+            var result = _model.Calculate(CreateParameters(arrivalRate: 0.0, initialSystemMessages: 0), cancellationToken: TestContext.Current.CancellationToken);
 
             Assert.True(result.IsStable);
 
@@ -104,7 +104,7 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Analysis
         [Fact]
         public void Calculate_ZeroPredictionHorizon()
         {
-            var result = _model.Calculate(CreateParameters(horizonSeconds: 0.0));
+            var result = _model.Calculate(CreateParameters(horizonSeconds: 0.0), cancellationToken: TestContext.Current.CancellationToken);
 
             Assert.Equal(0.0, result.BacklogRisk.Probability);
             Assert.True(result.StationaryBacklogProbability!.Value > 0.0);
@@ -113,7 +113,7 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Analysis
         [Fact]
         public void Calculate_WithoutRetries_MatchesDirectMmcModel()
         {
-            var result = _model.Calculate(CreateParameters(retryProbability: 0.0));
+            var result = _model.Calculate(CreateParameters(retryProbability: 0.0), cancellationToken: TestContext.Current.CancellationToken);
             var directModel = new MmcQueueingModel();
             var expected = directModel.Calculate(new MmcParameters(ArrivalRate: 180.0, ServiceRate: 35.5, ConsumerCount: 6));
 
@@ -133,7 +133,7 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Analysis
         [Fact]
         public void Calculate_ComputationBudgetExceeded_Throws()
         {
-            Assert.Throws<InvalidOperationException>(() => _model.Calculate(CreateParameters(), maxStateUpdates: 1));
+            Assert.Throws<InvalidOperationException>(() => _model.Calculate(CreateParameters(), maxStateUpdates: 1, cancellationToken: TestContext.Current.CancellationToken));
         }
 
         [Theory]
@@ -143,7 +143,7 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Analysis
         [InlineData(double.NaN)]
         public void Calculate_InvalidTargetUtilization_Throws(double targetUtilization)
         {
-            Assert.Throws<ArgumentOutOfRangeException>(() => _model.Calculate(CreateParameters(targetUtilization: targetUtilization)));
+            Assert.Throws<ArgumentOutOfRangeException>(() => _model.Calculate(CreateParameters(targetUtilization: targetUtilization), cancellationToken: TestContext.Current.CancellationToken));
         }
     }
 }
