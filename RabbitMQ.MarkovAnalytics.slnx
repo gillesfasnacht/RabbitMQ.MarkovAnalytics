@@ -1,7 +1,8 @@
 <Solution>
   <!-- Dossier virtuel pour le code source -->
   <Folder Name="/src/">
-    <Project Path="RabbitMQ.MarkovAnalytics.Observability/RabbitMQ.MarkovAnalytics.Observability.csproj" Id="d138822e-0ff6-46cd-a61b-f4f77d0ab9f9" />
+    <Project Path="src/RabbitMQ.MarkovAnalytics.Observability/RabbitMQ.MarkovAnalytics.Observability.csproj" />
+    <Project Path="src/RabbitMQ.MarkovAnalytics.AnalyticsService/RabbitMQ.MarkovAnalytics.AnalyticsService.csproj" />
     <Project Path="src/RabbitMQ.MarkovAnalytics.ApiService/RabbitMQ.MarkovAnalytics.ApiService.csproj" />
     <Project Path="src/RabbitMQ.MarkovAnalytics.AppHost/RabbitMQ.MarkovAnalytics.AppHost.csproj" />
     <Project Path="src/RabbitMQ.MarkovAnalytics.Consumer/RabbitMQ.MarkovAnalytics.Consumer.csproj" />

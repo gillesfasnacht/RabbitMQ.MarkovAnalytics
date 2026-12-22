@@ -7,7 +7,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\src\RabbitMQ.MarkovAnalytics.Engine\RabbitMQ.MarkovAnalytics.Engine.csproj" />
+    <ProjectReference Include="..\RabbitMQ.MarkovAnalytics.Engine\RabbitMQ.MarkovAnalytics.Engine.csproj" />
   </ItemGroup>
 
 </Project>

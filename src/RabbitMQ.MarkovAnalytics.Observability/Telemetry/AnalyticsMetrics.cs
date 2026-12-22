@@ -1,0 +1,109 @@
+﻿using RabbitMQ.MarkovAnalytics.Engine.Analysis;
+using System.Diagnostics.Metrics;
+
+namespace RabbitMQ.MarkovAnalytics.Observability.Telemetry
+{
+    public sealed class AnalyticsMetrics : IDisposable
+    {
+        public const string MeterName = "RabbitMQ.MarkovAnalytics.AnalyticsService";
+
+        private readonly Meter _meter = new(MeterName);
+
+        private PredictionSnapshot? _snapshot;
+
+        public AnalyticsMetrics()
+        {
+            // Prediction validity.
+
+            _meter.CreateObservableGauge<double>(
+                "markov.analytics.prediction.valid",
+                () => Volatile.Read(ref _snapshot) is null ? 0.0 : 1.0,
+                description: "Whether the latest prediction is valid.");
+
+            Register("prediction.evaluation_timestamp", snapshot => snapshot.EvaluationTime.ToUnixTimeSeconds(), unit: "s");
+
+            // Rates and capacity.
+
+            Register("initial_arrival_rate_per_second", s => s.Result.Load.InitialArrivalRate);
+            Register("effective_arrival_rate_per_second", s => s.Result.Load.EffectiveArrivalRate);
+            Register("service_rate_per_second", s => s.Result.Parameters.Load.ServiceRatePerConsumer);
+            Register("capacity_per_second", s => s.Result.Queueing.Capacity);
+            Register("capacity_headroom_per_second", s => s.Result.Queueing.CapacityHeadroom);
+            Register("utilization", s => s.Result.Queueing.TrafficIntensity);
+            Register("prediction.stable", s => s.Result.IsStable ? 1.0 : 0.0);
+
+            // Message lifecycle.
+
+            Register("retry_probability", s => s.Result.Parameters.Load.Lifecycle.RetryProbability);
+            Register("failure_probability", s => s.Result.Parameters.Load.Lifecycle.FailureProbability);
+            Register("success_probability", s => s.Result.Lifecycle.AcknowledgementProbability);
+            Register("dead_letter_probability", s => s.Result.Lifecycle.DeadLetterProbability);
+            Register("retry_exhaustion_probability", s => s.Result.Lifecycle.RetryExhaustionProbability);
+            Register("expected_attempts", s => s.Result.Lifecycle.ExpectedAttempts);
+
+            // Backlog prediction.
+
+            Register("backlog_risk", s => s.Result.BacklogRisk.Probability);
+            Register("stationary_backlog_probability", s => s.Result.StationaryBacklogProbability);
+            Register("queue_threshold", s => s.Result.Parameters.QueueThreshold);
+            Register("prediction_horizon", s => s.Result.Parameters.PredictionHorizon.TotalSeconds, unit: "s");
+            Register("initial_system_messages", s => s.Result.Parameters.InitialSystemMessages);
+
+            // Stationary metrics.
+
+            Register("mean_queue_length", s => s.Result.Queueing.StationaryMetrics?.MeanQueueLength);
+            Register("mean_waiting_time", s => s.Result.Queueing.StationaryMetrics?.MeanWaitingTimeMs, unit: "ms");
+            Register("mean_system_time", s => s.Result.Queueing.StationaryMetrics?.MeanSystemTimeMs, unit: "ms");
+
+            // Capacity recommendations.
+
+            Register("consumer_count", s => s.Result.Parameters.Load.ConsumerCount);
+            Register("minimum_consumer_count", s => s.Result.MinimumConsumerCount);
+            Register("recommended_consumer_count", s => s.Result.RecommendedConsumerCount);
+            Register("additional_consumer_count", s => s.Result.AdditionalConsumersRequired);
+        }
+
+        public void Publish(RabbitMqAnalyticsResult result, DateTimeOffset evaluationTime)
+        {
+            ArgumentNullException.ThrowIfNull(result);
+
+            var snapshot = new PredictionSnapshot(result, evaluationTime.ToUniversalTime());
+
+            Volatile.Write(ref _snapshot, snapshot);
+        }
+
+        public void MarkUnavailable()
+        {
+            Volatile.Write(ref _snapshot, null);
+        }
+
+        private void Register(string name, Func<PredictionSnapshot, double?> selector, string? unit = null)
+        {
+            _meter.CreateObservableGauge<double>($"markov.analytics.{name}", () => Observe(selector), unit: unit);
+        }
+
+        private IEnumerable<Measurement<double>> Observe(Func<PredictionSnapshot, double?> selector)
+        {
+            var snapshot = Volatile.Read(ref _snapshot);
+
+            if (snapshot is null)
+            {
+                yield break;
+            }
+
+            double? value = selector(snapshot);
+
+            if (value.HasValue && double.IsFinite(value.Value))
+            {
+                yield return new Measurement<double>(value.Value);
+            }
+        }
+
+        public void Dispose()
+        {
+            _meter.Dispose();
+        }
+
+        private sealed record PredictionSnapshot(RabbitMqAnalyticsResult Result, DateTimeOffset EvaluationTime);
+    }
+}

@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 	<ItemGroup>
-	  <ProjectReference Include="..\..\RabbitMQ.MarkovAnalytics.Observability\RabbitMQ.MarkovAnalytics.Observability.csproj" />
 	  <ProjectReference Include="..\..\src\RabbitMQ.MarkovAnalytics.Engine\RabbitMQ.MarkovAnalytics.Engine.csproj" />
+	  <ProjectReference Include="..\..\src\RabbitMQ.MarkovAnalytics.Observability\RabbitMQ.MarkovAnalytics.Observability.csproj" />
 	</ItemGroup>
 	<ItemGroup>
 		<PackageReference Update="Microsoft.NET.Test.Sdk" Version="18.13.0" />

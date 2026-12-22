@@ -142,6 +142,15 @@ var producer = builder.AddDotnetProject("producer", "../RabbitMQ.MarkovAnalytics
 var consumer = builder.AddDotnetProject("consumer", "../RabbitMQ.MarkovAnalytics.Consumer/RabbitMQ.MarkovAnalytics.Consumer.csproj")
     .WithReference(rabbitmq)
     .WaitFor(rabbitmq)
-    .WaitFor(otelCollector); 
+    .WaitFor(otelCollector);
+
+// --- 12. Analytics Service ---
+
+var analyticsService = builder.AddDotnetProject("analytics-service", "../RabbitMQ.MarkovAnalytics.AnalyticsService/RabbitMQ.MarkovAnalytics.AnalyticsService.csproj")
+    .WithEnvironment("Analytics__PrometheusBaseUrl", prometheus.GetEndpoint("http"))
+    .WaitFor(prometheus)
+    .WaitFor(producer)
+    .WaitFor(consumer)
+    .WaitFor(otelCollector);
 
 builder.Build().Run();
