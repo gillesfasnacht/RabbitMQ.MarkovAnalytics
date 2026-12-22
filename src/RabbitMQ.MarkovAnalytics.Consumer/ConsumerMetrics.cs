@@ -1,4 +1,5 @@
-﻿using System.Diagnostics.Metrics;
+﻿using RabbitMQ.MarkovAnalytics.Consumer.Processing;
+using System.Diagnostics.Metrics;
 
 namespace RabbitMQ.MarkovAnalytics.Consumer
 {
@@ -28,6 +29,10 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
         public UpDownCounter<long> ActiveMessages { get; }
 
+        public Counter<long> SampledOutcomes { get; }
+
+        public Histogram<double> AttemptDuration { get; }
+
         public ConsumerMetrics()
         {
             ReceivedMessages = _meter.CreateCounter<long>("markov.consumer.messages.received", unit: "{message}");
@@ -40,11 +45,35 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
             EndToEndDuration = _meter.CreateHistogram<double>("markov.consumer.end_to_end.duration", unit: "ms");
             FirstDeliveryLatency = _meter.CreateHistogram<double>("markov.consumer.first_delivery.latency", unit: "ms");
             ActiveMessages = _meter.CreateUpDownCounter<long>("markov.consumer.messages.active", unit: "{message}");
+            SampledOutcomes = _meter.CreateCounter<long>("markov.consumer.outcomes.sampled", unit: "{message}", description: "Sampled processing outcomes before retry policy.");
+            AttemptDuration = _meter.CreateHistogram<double>("markov.consumer.attempt.duration", unit: "ms", description: "Full duration of a completed message attempt.");
         }
 
         public void Dispose()
         {
             _meter.Dispose();
+        }
+
+        public void RecordSampledOutcome(ProcessingOutcome outcome)
+        {
+            string outcomeName = outcome switch
+            {
+                ProcessingOutcome.Success => "success",
+                ProcessingOutcome.Retry => "retry",
+                ProcessingOutcome.Failure => "failure",
+
+                _ => throw new ArgumentOutOfRangeException(nameof(outcome))
+            };
+
+            SampledOutcomes.Add(1, new KeyValuePair<string, object?>("outcome", outcomeName));
+        }
+
+        public void InitializeSampledOutcomes()
+        {
+            foreach (string outcome in new[] { "success", "retry", "failure" })
+            {
+                SampledOutcomes.Add(0, new KeyValuePair<string, object?>("outcome", outcome));
+            }
         }
     }
 }

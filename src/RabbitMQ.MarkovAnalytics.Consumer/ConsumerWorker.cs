@@ -16,15 +16,15 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
         IRabbitMqTopologyInitializer topologyInitializer,
         IOptions<ExperimentOptions> options,
         ConsumerMetrics metrics,
-        ILogger<ConsumerWorker> logger)
-        : BackgroundService
+        ILogger<ConsumerWorker> logger) : BackgroundService
     {
         private readonly ExperimentOptions _options = options.Value;
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
-            await using (var topologyChannel =
-                await connection.CreateChannelAsync(cancellationToken: stoppingToken))
+            metrics.InitializeSampledOutcomes();
+
+            await using (var topologyChannel = await connection.CreateChannelAsync(cancellationToken: stoppingToken))
             {
                 await topologyInitializer.InitializeAsync(topologyChannel, stoppingToken);
             }
@@ -33,8 +33,7 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
             var tasks = Enumerable
                 .Range(1, _options.Consumer.ConsumerCount)
-                .Select(index =>
-                    RunConsumerAsync(index, stoppingToken))
+                .Select(index => RunConsumerAsync(index, stoppingToken))
                 .ToArray();
 
             await Task.WhenAll(tasks);
@@ -44,27 +43,18 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
         {
             string consumerName = $"consumer-{consumerIndex:D2}";
 
-            int seed = unchecked(
-                _options.RandomSeed
-                + _options.Consumer.RandomSeedOffset
-                + consumerIndex * 2);
+            int seed = unchecked(_options.RandomSeed + _options.Consumer.RandomSeedOffset + consumerIndex * 2);
 
             var durationSampler = new DistributionSampler(seed);
-
             var outcomeSampler = new ProcessingOutcomeSampler(unchecked(seed + 1));
 
-            await using var channel =
-                await connection.CreateChannelAsync(
-                    cancellationToken: stoppingToken);
+            await using var channel = await connection.CreateChannelAsync(cancellationToken: stoppingToken);
 
             var publisherOptions = new CreateChannelOptions(
                 publisherConfirmationsEnabled: true,
                 publisherConfirmationTrackingEnabled: true);
 
-            await using var retryChannel =
-                await connection.CreateChannelAsync(
-                    publisherOptions,
-                    stoppingToken);
+            await using var retryChannel = await connection.CreateChannelAsync(publisherOptions, stoppingToken);
 
             await channel.BasicQosAsync(
                 prefetchSize: 0,
@@ -98,8 +88,7 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
             {
                 await Task.Delay(Timeout.InfiniteTimeSpan, stoppingToken);
             }
-            catch (OperationCanceledException)
-                when (stoppingToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 // Normal application shutdown.
             }
@@ -123,6 +112,10 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
             ProcessingOutcomeSampler outcomeSampler,
             CancellationToken cancellationToken)
         {
+            long attemptStart = Stopwatch.GetTimestamp();
+
+            bool attemptCompleted = false;
+
             metrics.ReceivedMessages.Add(1);
             metrics.ActiveMessages.Add(1);
 
@@ -145,14 +138,10 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
                 if (message.Attempt == 1 && !delivery.Redelivered)
                 {
-                    metrics.FirstDeliveryLatency.Record(
-                        (DateTimeOffset.UtcNow - message.CreatedAtUtc)
-                            .TotalMilliseconds);
+                    metrics.FirstDeliveryLatency.Record((DateTimeOffset.UtcNow - message.CreatedAtUtc).TotalMilliseconds);
                 }
 
-                double durationMs = durationSampler.Sample(
-                    _options.Consumer.ProcessingDistribution, 
-                    _options.Consumer.MeanProcessingTimeMs);
+                double durationMs = durationSampler.Sample(_options.Consumer.ProcessingDistribution, _options.Consumer.MeanProcessingTimeMs);
 
                 metrics.ScheduledProcessingDuration.Record(durationMs);
 
@@ -162,27 +151,22 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
                 metrics.ProcessingDuration.Record(Stopwatch.GetElapsedTime(processingStart).TotalMilliseconds);
 
-                var outcome = outcomeSampler.Sample(
-                    _options.Consumer.RetryProbability,
-                    _options.Consumer.FailureProbability);
+                var outcome = outcomeSampler.Sample(_options.Consumer.RetryProbability, _options.Consumer.FailureProbability);
+
+                metrics.RecordSampledOutcome(outcome);
 
                 switch (outcome)
                 {
                     case ProcessingOutcome.Success:
 
-                        await channel.BasicAckAsync(
-                            deliveryTag: delivery.DeliveryTag,
-                            multiple: false,
-                            cancellationToken: cancellationToken);
+                        await channel.BasicAckAsync(deliveryTag: delivery.DeliveryTag, multiple: false, cancellationToken: cancellationToken);
 
                         metrics.AcknowledgedMessages.Add(1);
-
                         metrics.EndToEndDuration.Record((DateTimeOffset.UtcNow - message.CreatedAtUtc).TotalMilliseconds);
 
                         break;
 
-                    case ProcessingOutcome.Retry
-                        when message.Attempt <= _options.Consumer.MaxRetries:
+                    case ProcessingOutcome.Retry when message.Attempt <= _options.Consumer.MaxRetries:
 
                         await PublishRetryAsync(
                             retryChannel,
@@ -210,9 +194,10 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
                         break;
                 }
+
+                attemptCompleted = true;
             }
-            catch (OperationCanceledException)
-                when (cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 // Unacknowledged messages will be requeued
                 // when the channel is closed.
@@ -221,10 +206,7 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
             {
                 metrics.ProcessingErrors.Add(1);
 
-                logger.LogError(
-                    exception,
-                    "Invalid message received by {ConsumerName}.",
-                    consumerName);
+                logger.LogError(exception, "Invalid message received by {ConsumerName}.", consumerName);
 
                 await channel.BasicNackAsync(
                     deliveryTag: delivery.DeliveryTag,
@@ -238,10 +220,7 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
             {
                 metrics.ProcessingErrors.Add(1);
 
-                logger.LogError(
-                    exception,
-                    "Processing error in {ConsumerName}.",
-                    consumerName);
+                logger.LogError(exception, "Processing error in {ConsumerName}.", consumerName);
 
                 if (channel.IsOpen)
                 {
@@ -254,6 +233,11 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
             }
             finally
             {
+                if (attemptCompleted)
+                {
+                    metrics.AttemptDuration.Record(Stopwatch.GetElapsedTime(attemptStart).TotalMilliseconds);
+                }
+
                 metrics.ActiveMessages.Add(-1);
             }
         }
@@ -268,8 +252,7 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
                 Attempt = message.Attempt + 1
             };
 
-            byte[] body =
-                JsonSerializer.SerializeToUtf8Bytes(retryMessage);
+            byte[] body = JsonSerializer.SerializeToUtf8Bytes(retryMessage);
 
             var properties = new BasicProperties
             {
