@@ -4,7 +4,9 @@
 
 RabbitMQ.MarkovAnalytics explores how the behaviour of a message broker can be modelled mathematically. It combines a configurable RabbitMQ workload, real operational telemetry, and a deterministic analytical engine to study message latency, retries, backlog, and consumer capacity.
 
-The long-term goal is to move from descriptive observability (what is happening) to predictive observability (what may happen under a given workload and configuration). The analytical engine is implemented and tested; automatic calibration from live Prometheus observations and continuous predictive dashboards are the next development milestones.
+The project moves from descriptive observability (what is happening) to predictive observability (what may happen under a given workload and configuration). A dedicated background service now calibrates the mathematical model from live Prometheus observations, calculates retry-aware predictions, and exports them as OpenTelemetry metrics for Grafana. The next milestone is statistical validation of the forecasts against observed RabbitMQ events.
+
+> **Current milestone:** Live telemetry → automatic calibration → mathematical prediction → Grafana visualization. This is a research and development laboratory, not an automatic scaling controller or a production capacity guarantee.
 
 ## Project status
 
@@ -19,9 +21,13 @@ The long-term goal is to move from descriptive observability (what is happening)
 | Finite-horizon backlog risk prediction | Implemented |
 | Absorbing Markov chain for message lifecycles | Implemented |
 | Retry-aware load model and unified analytical façade | Implemented |
-| Analytical engine unit tests | 79 passing at the current validated milestone |
-| Automatic model calibration from Prometheus | Planned |
-| Continuous predictive service and predictive Grafana dashboard | Planned |
+| Full processing-attempt and sampled-outcome telemetry | Implemented |
+| Synchronized Prometheus observations and automatic calibration | Implemented |
+| Periodic analytics background service | Implemented |
+| Predictive OpenTelemetry gauges and Grafana dashboard | Implemented and validated in the reference development environment |
+| Analytical engine, observation, calibration and telemetry unit tests | Implemented |
+| Statistical validation of predictions against future observations | Planned |
+| Automated consumer scaling | Not implemented |
 
 ## Architecture
 
@@ -63,11 +69,20 @@ flowchart LR
         B["Stationary distribution and backlog risk"]
         M --> R --> MM --> B
     end
-    PROM -.->|Planned automatic calibration| M
-    B -.->|Planned predictive metrics| PROM
+    subgraph AnalyticsService[AnalyticsService]
+        OP[Prometheus observation provider]
+        CAL[Model calibration]
+        W[Analytics worker]
+        MET[Predictive telemetry]
+        OP --> CAL --> W
+        W -->|Calibrated parameters| M
+        B -->|Analysis result| MET
+    end
+    PROM -->|Synchronized instant query| OP
+    MET -->|OTLP gauges| OTEL
 ```
 
-Aspire orchestrates the .NET services and infrastructure containers. In the reference Windows development setup, containers run with WSL Containers (`wslc`) rather than Docker Desktop. The existing API service, web frontend and Redis cache remain available as part of the Aspire development template; the predictive engine is currently an independent .NET library, not a continuously running analytics service.
+Aspire orchestrates the .NET services and infrastructure containers. In the reference Windows development setup, containers run with WSL Containers (`wslc`) rather than Docker Desktop. The existing API service, web frontend and Redis cache remain available as part of the Aspire development template. The analytical engine remains an independent .NET library; `AnalyticsService` orchestrates its continuous execution without coupling the mathematical models to RabbitMQ or Prometheus.
 
 ### RabbitMQ topology
 
@@ -115,6 +130,15 @@ RabbitMQ.MarkovAnalytics/
 │   │   ├── Markov/
 │   │   ├── Prediction/
 │   │   └── Analysis/
+│   ├── RabbitMQ.MarkovAnalytics.Observability/
+│   │   ├── Prometheus/
+│   │   ├── Observations/
+│   │   ├── Calibration/
+│   │   └── Telemetry/
+│   ├── RabbitMQ.MarkovAnalytics.AnalyticsService/
+│   │   ├── Configuration/
+│   │   ├── AnalyticsWorker.cs
+│   │   └── appsettings.json
 │   ├── RabbitMQ.MarkovAnalytics.ApiService/
 │   ├── RabbitMQ.MarkovAnalytics.Web/
 │   └── RabbitMQ.MarkovAnalytics.ServiceDefaults/
@@ -131,9 +155,11 @@ RabbitMQ.MarkovAnalytics/
 | Messaging | RabbitMQ topology declarations and initialization |
 | Statistics | Reproducible constant and exponential random sampling |
 | Engine | Pure C# analytical models, independent of RabbitMQ and observability infrastructure |
+| Observability | Prometheus query client, synchronized observation provider, model calibration and predictive gauges |
+| AnalyticsService | Aspire-hosted background worker that collects, calibrates, predicts, logs and publishes results |
 | ApiService / Web | Starting points for application-facing services and UI |
 | ServiceDefaults | Shared service discovery, health checks and OpenTelemetry configuration |
-| Tests | Automated mathematical and analytical model verification |
+| Tests | Automated verification of mathematical models, Prometheus observations, calibration and predictive telemetry |
 
 ## Mathematical engine
 
@@ -252,6 +278,101 @@ Console.WriteLine($"Backlog risk: {result.BacklogRisk.ProbabilityPercent:F4}%");
 
 For these illustrative inputs, the expected effective rate is about 183.67 attempts/s, utilization is 86.23%, the minimum stable consumer count is six, and the recommended count at an 80% utilization target is seven. With 1% definitive failure per attempt, the logical-message success probability is approximately 98.979576% and the dead-letter outcome probability is 1.020424%.
 
+## Continuous predictive analytics
+
+The predictive service runs as the Aspire resource `analytics-service`. AppHost supplies the Prometheus endpoint via `Analytics__PrometheusBaseUrl` and waits for Prometheus, the producer, consumer and OpenTelemetry Collector. The worker waits for the configured warmup period before producing its first prediction.
+
+```mermaid
+flowchart TD
+    Start[Warmup] --> Collect[Collect a synchronized Prometheus snapshot]
+    Collect --> Check{Observation and calibration valid?}
+    Check -->|Yes| Cal[Calibrate rates, probabilities and initial queue state]
+    Cal --> Model[Run retry-aware Markov and queueing models]
+    Model --> Pub[Publish prediction snapshot and structured logs]
+    Check -->|No| Invalid[Mark prediction unavailable]
+    Pub --> Delay[Wait for analysis interval]
+    Invalid --> Delay
+    Delay --> Collect
+```
+
+### Observation and automatic calibration
+
+`PrometheusQueryClient` calls the Prometheus instant-query API (`/api/v1/query`) at an explicit UTC evaluation time. `RabbitMqObservationQueries` combines ten labeled measurements into one PromQL vector, so the provider evaluates them at a consistent query time rather than making separate requests. Underlying scrape and export timestamps may still differ.
+
+| Observation | Calibration purpose |
+| --- | --- |
+| Producer publication rate | Initial message arrival rate, excluding application retries |
+| Completed-attempt counter rate and duration-sum rate | Mean complete attempt duration and estimated service rate |
+| Sampled success, retry and failure counts | Per-attempt outcome probabilities before the retry policy |
+| Ready and unacknowledged messages | Initial number of messages in the modeled system |
+| Registered consumers | Number of parallel servers in the model |
+| RabbitMQ detailed scrape health | Reject observations when the broker target is unavailable |
+
+The application rates and sampled outcomes use a trailing **five-minute measurement window**. The broker gauges describe the latest samples available at the same evaluation time.
+
+`ModelCalibrationService` estimates the service rate as the reciprocal of the measured mean completed-attempt duration and estimates outcome probabilities from the observed counts:
+
+$$
+\bar d_{\mathrm{ms}}=\frac{\mathrm{rate}(\mathrm{duration\_sum})}{\mathrm{rate}(\mathrm{duration\_count})},\qquad \mu=\frac{1000}{\bar d_{\mathrm{ms}}}
+$$
+
+$$
+r=\frac{n_{\mathrm{retry}}}{n_{\mathrm{success}}+n_{\mathrm{retry}}+n_{\mathrm{failure}}},\qquad f=\frac{n_{\mathrm{failure}}}{n_{\mathrm{success}}+n_{\mathrm{retry}}+n_{\mathrm{failure}}}
+$$
+
+The observation provider rejects missing, duplicate or invalid measurements and an unavailable broker target. Calibration also requires consumers, sufficient sampled outcomes and completed attempts, a positive mean attempt duration, and agreement between sampled and completed-attempt rates within a configured tolerance. These checks reduce obviously inconsistent inputs; they do not prove that the M/M/c assumptions hold.
+
+The calibrated inputs are passed to `RabbitMqAnalyticsModel` to obtain effective load, capacity, lifecycle probabilities, stationary metrics (when stable), finite-horizon backlog risk and consumer recommendations.
+
+### Analytics service configuration
+
+Settings are located in [AnalyticsService/appsettings.json](src/RabbitMQ.MarkovAnalytics.AnalyticsService/appsettings.json), under the `Analytics` section.
+
+| Setting | Default | Purpose |
+| --- | ---: | --- |
+| `PrometheusBaseUrl` | `http://localhost:9090/` | Prometheus endpoint; overridden by AppHost |
+| `RequestTimeout` | 10 s | HTTP client timeout |
+| `WarmupDuration` | 5 min | Initial time for telemetry collection |
+| `AnalysisInterval` | 30 s | Delay between completed analysis iterations |
+| `PredictionHorizon` | 30 s | Future interval for threshold-hitting risk |
+| `QueueThreshold` | 20 | Waiting-message threshold used by the model |
+| `MaxRetries` | 3 | Maximum application retries; must match the consumer configuration |
+| `TargetUtilization` | 0.80 | Target utilization used for consumer recommendations |
+| `MinimumSampleCount` | 1,000 | Required sampled outcomes and estimated completed-attempt count |
+| `MaximumAttemptRateRelativeDifference` | 0.05 | Permitted relative difference between sampled and completed-attempt rates |
+| `MaxStateUpdates` | 250,000,000 | Numerical computation budget for finite-horizon prediction |
+
+The five-minute PromQL measurement window is currently defined in `RabbitMqObservationQueries`, rather than the service settings. The service assumes a single experiment and the main queue `analytics.messages` in vhost `/`. Changing the broker topology also requires updating the query selectors.
+
+### Prediction publication and availability
+
+`AnalyticsMetrics` exposes the latest immutable prediction snapshot through observable gauges from the meter `RabbitMQ.MarkovAnalytics.AnalyticsService`. The OpenTelemetry Collector exports the metrics to Prometheus. When collection, calibration or prediction fails in the handled failure paths, the worker marks the prediction unavailable instead of publishing zero-valued predictions. Stationary metrics are not emitted for unstable models.
+
+The predictive dashboard additionally checks the worker's validity flag and evaluation age (120 seconds by default). For the reference single-worker architecture, it selects the most recently reporting instance and does not sum independent predictions. A stale prediction or a warmup period is represented as unavailable; it must not be interpreted as zero risk.
+
+### Example from a live laboratory run
+
+The following values come from one observed calibrated prediction in the development environment, with six consumers, a 30-second prediction horizon and a backlog threshold of 20 waiting messages. They are illustrative measurements, not fixed results or benchmark guarantees.
+
+| Metric | Recorded value |
+| --- | ---: |
+| Initial arrival rate | 175.35 messages/s |
+| Effective workload (including retries) | 178.88 attempts/s |
+| Estimated service rate per consumer | 39.07 attempts/s |
+| Estimated total capacity | 234.45 attempts/s |
+| Capacity headroom | 55.57 attempts/s |
+| Utilization | 76.30% |
+| Model stability | Stable |
+| Final message success probability | 99.0643% |
+| Final dead-letter probability | 0.9357% |
+| Mean waiting time | 8.02 ms |
+| Mean system time per attempt | 33.61 ms |
+| Transient backlog threshold-hitting probability | 54.88% |
+| Stationary backlog probability | 0.1992% |
+| Minimum / recommended / current consumers | 5 / 6 / 6 |
+
+The transient risk describes the probability of reaching the threshold at least once over the prediction horizon. The stationary probability describes the probability of being at or beyond the threshold at a stationary observation. These are different events: a stable system with a low stationary tail probability can still have considerable short-term threshold-hitting risk. Recommendations currently target utilization, not a specified maximum backlog-risk probability.
+
 ## Getting started
 
 ### Prerequisites and reference environment
@@ -309,7 +430,9 @@ dotnet run --project .\src\RabbitMQ.MarkovAnalytics.AppHost
 
 Alternatively, select the AppHost startup project in Visual Studio and press F5. Follow the Aspire dashboard URL printed at startup.
 
-> **CLI configuration note:** The repository was reorganized under `src/` and `tests/`. If `aspire run` still points to the old AppHost location, update the `appHost.path` property in `aspire.config.json` to `src/RabbitMQ.MarkovAnalytics.AppHost/RabbitMQ.MarkovAnalytics.AppHost.csproj`. The explicit `dotnet run --project` command above does not rely on that setting.
+Alternatively, run `aspire run` from the repository root using the committed `aspire.config.json`, which points to `src/RabbitMQ.MarkovAnalytics.AppHost/RabbitMQ.MarkovAnalytics.AppHost.csproj`.
+
+Allow the analytics worker's five-minute warmup to finish and sufficient telemetry samples to accumulate before expecting valid predictive metrics.
 
 ### Default workload
 
@@ -324,15 +447,15 @@ The producer and consumer bind their respective `Experiment` settings from their
 | Mean simulated processing time | 20 ms |
 | Processing distribution | Exponential |
 | Prefetch count | 1 |
-| Retry probability | 0.0 |
-| Definitive failure probability | 0.0 |
+| Retry probability | 0.02 (2%) |
+| Definitive failure probability | 0.01 (1%) |
 | Maximum retries | 3 |
 
-To investigate retries, edit the `Experiment.Consumer` section of `src/RabbitMQ.MarkovAnalytics.Consumer/appsettings.json`. A starting scenario is `RetryProbability = 0.02` and `FailureProbability = 0.01`. These probabilities are per attempt and their sum must not exceed 1. Restore the baseline settings when the experiment is complete.
+To investigate other retry scenarios, edit the `Experiment.Consumer` section of `src/RabbitMQ.MarkovAnalytics.Consumer/appsettings.json`. The committed workload already uses 2% retry and 1% definitive failure probabilities per attempt. Their sum must not exceed 1. Use zero for both to compare against the no-retry baseline. Keep the analytics service's `MaxRetries` synchronized with the consumer's retry budget, and allow the measurement window to settle after changing the workload.
 
 ## Observability and monitoring
 
-The producer and consumer publish application metrics through `System.Diagnostics.Metrics` and OpenTelemetry. The Collector forwards application telemetry to Aspire, Prometheus, Tempo and Loki. Prometheus also scrapes RabbitMQ directly, including queue-level metrics via `/metrics/detailed`; the Collector separately scrapes global broker metrics. Filter queries by the intended scrape job to avoid mixing those paths.
+The producer, consumer and analytics service publish application and predictive metrics through `System.Diagnostics.Metrics` and OpenTelemetry. The Collector forwards application telemetry to Aspire, Prometheus, Tempo and Loki. Prometheus also scrapes RabbitMQ directly, including queue-level metrics via `/metrics/detailed`; the Collector separately scrapes global broker metrics. Filter queries by the intended scrape job to avoid mixing those paths.
 
 ### Local services
 
@@ -355,10 +478,25 @@ Host ports for RabbitMQ and OTLP ingestion can be dynamically assigned. Use the 
 Grafana data sources and dashboards are provisioned from `src/RabbitMQ.MarkovAnalytics.AppHost/config/grafana/`.
 
 - **RabbitMQ Overview** — community dashboard [10991](https://grafana.com/grafana/dashboards/10991-rabbitmq-overview/), broker health and operational metrics.
-- **RabbitMQ Markov Analytics V2** — project-specific 30-panel dashboard (`rabbitmq-markov-analytics-v2.json`): throughput, queues, active consumers, processing/arrival durations, end-to-end latency and queueing indicators.
+- **RabbitMQ — Markov Analytics Lab** — [30-panel descriptive dashboard](src/RabbitMQ.MarkovAnalytics.AppHost/config/grafana/dashboard/rabbitmq-markov-analytics.json): throughput, queues, active consumers, processing/arrival durations, end-to-end latency and reference queueing indicators.
+- **RabbitMQ — Markov Predictive Lab** — [36-panel predictive dashboard](src/RabbitMQ.MarkovAnalytics.AppHost/config/grafana/dashboard/rabbitmq-markov-predictive.json): automatically calibrated model results, including prediction validity and age, workload and capacity, transient and stationary backlog probabilities, latency and consumer recommendations.
 - **OpenTelemetry Collector**, **ASP.NET Core**, **ASP.NET Core Endpoint**, and **ASP.NET Core Logs** dashboards.
 
-The current custom dashboard compares measurements and reference parameters; it does not yet execute the C# prediction engine or display its periodically computed results. Its manually calibrated service rate and Little's law comparisons assume a suitable workload regime. Application metrics are currently global to the running workload, not isolated per experiment or queue; run one experiment at a time.
+The three RabbitMQ dashboards are complementary: broker health, observed behavior and future-risk estimates. Both project-specific dashboards use Grafana's native V2 resource format and are mounted by AppHost at startup.
+
+The predictive dashboard contains four sections:
+
+| Section | Panels | Focus |
+| --- | ---: | --- |
+| Prediction overview | 6 | Validity, stability, evaluation age, utilization, backlog risk and recommended consumers |
+| Capacity and workload | 11 | Arrival and service rates, capacity headroom, consumer planning and trends |
+| Backlog and latency | 11 | Threshold and horizon, modeled stationary metrics, backlog and latency comparisons |
+| Message lifecycle | 8 | Final outcomes, sampled retry and failure probabilities, retry exhaustion and expected attempts |
+| **Total** | **36** | **27 predictive metrics** |
+
+The predictive dashboard refreshes every 10 seconds, with a configurable prediction freshness limit (default 120 seconds). Red, orange and green thresholds are visualization guides, not alerting rules or operational guarantees. Its recommendation panels report the model's consumer count; they do not change the running consumer configuration.
+
+The descriptive dashboard retains manually chosen reference parameters and Little's law comparisons, which assume a suitable workload regime. Application metrics are currently global to the running workload, not isolated per experiment or queue; run one experiment at a time.
 
 ### Essential PromQL queries
 
@@ -414,7 +552,100 @@ sum(rabbitmq_detailed_queue_consumers{job="rabbitmq-detailed",instance="rabbitmq
 sum(rabbitmq_detailed_queue_messages{job="rabbitmq-detailed",instance="rabbitmq:15692",queue="analytics.deadletters",vhost="/"})
 ```
 
-Dead-letter depth is a backlog gauge, not a count of all historical failures. `ProcessingDuration` currently times the simulated processing delay, not the complete handler including broker operations. Full attempt-duration and sampled-outcome telemetry are planned as prerequisites for automatic calibration.
+Dead-letter depth is a backlog gauge, not a count of all historical failures. `ProcessingDuration` measures the simulated processing delay; `AttemptDuration` measures completed processing attempts and is used for automatic calibration. Sampled outcomes are recorded before applying the retry budget, with separate labels for success, retry and failure.
+
+**Mean completed-attempt duration (ms)**
+
+```promql
+sum(rate(markov_consumer_attempt_duration_milliseconds_sum[5m]))
+/
+sum(rate(markov_consumer_attempt_duration_milliseconds_count[5m]))
+```
+
+**Estimated service rate per consumer (attempts/s)**
+
+```promql
+1000 /
+(
+  sum(rate(markov_consumer_attempt_duration_milliseconds_sum[5m]))
+  /
+  sum(rate(markov_consumer_attempt_duration_milliseconds_count[5m]))
+)
+```
+
+**Sampled outcome probabilities (fractions)**
+
+```promql
+sum by (outcome) (rate(markov_consumer_outcomes_sampled_total[5m]))
+/
+scalar(sum(rate(markov_consumer_outcomes_sampled_total[5m])))
+```
+
+These ratios require a nonzero sample rate. Unlike completed retry or rejection counters, the sampled outcomes describe the application's decision before the retry limit is applied.
+
+**Discover all predictive metrics**
+
+```promql
+{__name__=~"markov_analytics_.*",job="analytics-service"}
+```
+
+**Prediction availability and age**
+
+```promql
+markov_analytics_prediction_valid{job="analytics-service"}
+```
+
+```promql
+time() - markov_analytics_prediction_evaluation_timestamp_seconds{job="analytics-service"}
+```
+
+**Backlog threshold-hitting risk (percent)**
+
+```promql
+100 * markov_analytics_backlog_risk{job="analytics-service"}
+```
+
+**Recommended consumers**
+
+```promql
+markov_analytics_recommended_consumer_count{job="analytics-service"}
+```
+
+The above raw queries are useful for diagnosis; Prometheus can retain earlier gauge samples after a prediction becomes invalid. The provisioned predictive dashboard adds validity, freshness and (for stationary metrics) stability filters.
+
+### Predictive metric reference
+
+All 27 metric names below have the Prometheus prefix `markov_analytics_`. Probabilities and utilization are ratios rather than percentages. Timestamps are Unix seconds; durations explicitly suffixed with `_milliseconds` are already in milliseconds.
+
+| Metric suffix | Meaning / unit |
+| --- | --- |
+| `prediction_valid` | Latest prediction availability (0 or 1) |
+| `prediction_evaluation_timestamp_seconds` | Evaluation timestamp (Unix seconds) |
+| `prediction_stable` | Estimated model stability (0 or 1) |
+| `initial_arrival_rate_per_second` | New messages/s |
+| `effective_arrival_rate_per_second` | Retry-aware attempts/s |
+| `service_rate_per_second` | Estimated attempts/s per consumer |
+| `capacity_per_second` | Total estimated attempts/s |
+| `capacity_headroom_per_second` | Capacity minus effective workload, attempts/s |
+| `utilization` | Effective workload / capacity |
+| `retry_probability` | Sampled retry probability per attempt |
+| `failure_probability` | Sampled definitive failure probability per attempt |
+| `success_probability` | Final acknowledgement probability per original message |
+| `dead_letter_probability` | Final dead-letter probability per original message |
+| `retry_exhaustion_probability` | Retry-budget exhaustion probability |
+| `expected_attempts` | Expected attempts per original message |
+| `backlog_risk` | Finite-horizon threshold-hitting probability |
+| `stationary_backlog_probability` | Stationary tail probability (stable model only) |
+| `queue_threshold` | Configured waiting-message threshold |
+| `prediction_horizon_seconds` | Configured prediction interval in seconds |
+| `initial_system_messages` | Ready + unacknowledged messages at evaluation |
+| `mean_queue_length` | Stationary expected waiting messages |
+| `mean_waiting_time_milliseconds` | Stationary mean waiting time (ms) |
+| `mean_system_time_milliseconds` | Stationary mean time per attempt in the system (ms) |
+| `consumer_count` | Observed registered consumers |
+| `minimum_consumer_count` | Minimum consumer count for strict modeled stability |
+| `recommended_consumer_count` | Consumer count for the configured utilization target |
+| `additional_consumer_count` | Additional consumers required by the recommendation |
 
 ### Persistent storage and diagnostics
 
@@ -452,7 +683,7 @@ dotnet build RabbitMQ.MarkovAnalytics.slnx
 dotnet test
 ```
 
-The solution uses xUnit v3 and Microsoft.Testing.Platform, configured in `global.json` and the shared files under `tests/`. The latest validated milestone includes **79 passing unit tests**, covering:
+The solution uses xUnit v3 and Microsoft.Testing.Platform, configured in `global.json` and the shared files under `tests/`. The test suite has expanded beyond the initial analytical-engine milestone to cover the observability and calibration pipeline, including:
 
 | Area | Coverage |
 | --- | --- |
@@ -462,8 +693,12 @@ The solution uses xUnit v3 and Microsoft.Testing.Platform, configured in `global
 | Message lifecycle | Success, failure, bounded retries, probability conservation |
 | Retry-aware load | Workload amplification, saturation, capacity headroom |
 | Unified analysis | Consistent model inputs, unstable systems, cancellation and computation budget |
+| Prometheus query client | Instant-query handling, response parsing and error cases |
+| Observation provider | Synchronized measurements, metric validation, broker availability |
+| Automatic calibration | Sample sufficiency, rate consistency, probability and service-rate estimation |
+| Predictive telemetry | Snapshot publication, validity, unavailable and stationary metric behavior |
 
-These tests verify the mathematical implementations and their integration with one another. They are not a substitute for broker integration tests, throughput benchmarks or statistical validation against live observations.
+These tests verify the mathematical implementations and the observation-to-prediction pipeline. They are not a substitute for broker integration tests, throughput benchmarks or statistical validation against live observations.
 
 ## Model assumptions and limitations
 
@@ -472,6 +707,9 @@ These tests verify the mathematical implementations and their integration with o
 - Using retry-amplified offered load as a constant M/M/c arrival rate is an approximation: feedback retries need not form an independent Poisson stream. In overload, the offered-work deficit is not necessarily the actual queue-growth rate.
 - Stationary statistics are unavailable at or above saturation. Finite-horizon predictions still describe the assumed model, not a guaranteed future broker state.
 - The lifecycle model's dead-letter probability represents a terminal application outcome; actual broker routing and persistence must be observed separately.
+- Live calibration estimates average parameters over five minutes, not instantaneous service capacity. Changes in traffic, correlated outcomes and measurement/export delays can reduce predictive accuracy. The observed queue state includes unacknowledged messages, which may not map exactly to servers actively processing work.
+- The current dashboards expose model-derived predictions, not empirically calibrated confidence intervals or validation scores. A high estimated backlog risk is not by itself evidence that a specific real-world threshold crossing will occur.
+- Consumer recommendations target utilization, not a maximum acceptable finite-horizon backlog risk, and are advisory only.
 - This project is a local development and experimentation environment, not a production-hardened or automatically scaling RabbitMQ deployment. Secure endpoints, credentials, data retention and queue design before any production use.
 
 ## Roadmap
@@ -482,12 +720,15 @@ These tests verify the mathematical implementations and their integration with o
 - [x] Implement finite-horizon backlog risk prediction.
 - [x] Implement the absorbing message lifecycle and retry-aware workload models.
 - [x] Unify the analytical engine and validate its unit tests.
-- [ ] Instrument full processing-attempt duration and sampled outcomes before retry policy.
-- [ ] Query Prometheus through a .NET observation provider and calibrate model inputs automatically.
-- [ ] Execute analytical predictions periodically in an Aspire service.
-- [ ] Export predicted utilization, latency, backlog risk and recommended consumer counts as OpenTelemetry metrics.
-- [ ] Build predictive Grafana dashboards and compare predictions with observed outcomes.
-- [ ] Evaluate model error, confidence and more realistic workload/feedback scenarios.
+- [x] Instrument full processing-attempt duration and sampled outcomes before retry policy.
+- [x] Query Prometheus through a .NET observation provider and calibrate model inputs automatically.
+- [x] Execute analytical predictions periodically in an Aspire service.
+- [x] Export predicted utilization, latency, backlog risk and recommended consumer counts as OpenTelemetry metrics.
+- [x] Provision predictive Grafana dashboards with validity and freshness checks.
+- [ ] Implement a prediction-validation module that records forecasts and compares them with subsequently observed threshold-hitting events. Use a sufficiently fine observation cadence and distinguish missing observations from no threshold crossing.
+- [ ] Evaluate probability calibration and Brier score over many comparable forecast windows, accounting for overlapping observations and sampling limitations.
+- [ ] Compare alternative workload, feedback and service-time models; evaluate uncertainty and predictive accuracy.
+- [ ] Explore risk-aware consumer planning and controlled scaling experiments after validation.
 
 ## References
 
