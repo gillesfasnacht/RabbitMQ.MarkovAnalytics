@@ -157,9 +157,28 @@ var analyticsService = builder.AddDotnetProject("analytics-service", "../RabbitM
 
 if (builder.ExecutionContext.IsRunMode)
 {
+    // CreateBuilder captured the dashboard launch profile. The nested gRPC
+    // server uses its own listener and must not inherit the browser URLs.
+    Environment.SetEnvironmentVariable("ASPNETCORE_URLS", null);
+    builder.Eventing.Subscribe<BeforeResourceStartedEvent>((e, _) =>
+    {
+        if (e.Resource.Name == "aspire-dashboard")
+        {
+            // The dashboard binds its own Kestrel endpoints from ASPNETCORE_URLS.
+            // Clear only the extra generic binding, never the project URLs.
+            e.Resource.Annotations.Add(new EnvironmentCallbackAnnotation(context =>
+                context.EnvironmentVariables["URLS"] = string.Empty));
+        }
+        return Task.CompletedTask;
+    });
+
     StartupHealthCheck.DelayFirstCheck(builder.Services, rabbitmq.Resource, TimeSpan.FromSeconds(6));
+    // The local query frontend discovers its scheduler on the first 10-second refresh.
+    StartupHealthCheck.DelayFirstCheck(builder.Services, loki.Resource, TimeSpan.FromSeconds(12));
     StartupHealthCheck.DelayFirstCheck(builder.Services, grafana.Resource, TimeSpan.FromSeconds(6));
     StartupHealthCheck.DelayFirstCheck(builder.Services, otelCollector.Resource, TimeSpan.FromSeconds(3));
+    // The project process is Running before Kestrel starts accepting HTTPS requests.
+    StartupHealthCheck.DelayFirstCheck(builder.Services, apiService.Resource, TimeSpan.FromSeconds(3));
     builder.Services.AddHostedService<WorkerShutdown>();
 }
 

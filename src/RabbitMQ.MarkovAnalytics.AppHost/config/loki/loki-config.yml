@@ -18,6 +18,11 @@ common:
     kvstore:
       store: inmemory
 
+# Single local replica: no rolling update propagation delay after readiness checks.
+ingester:
+  lifecycler:
+    min_ready_duration: 0s
+
 query_range:
   results_cache:
     cache:
@@ -59,6 +64,8 @@ compactor:
 
 pattern_ingester:
   enabled: true
+  lifecycler:
+    min_ready_duration: 0s
   metric_aggregation:
     loki_address: localhost:3100
 
