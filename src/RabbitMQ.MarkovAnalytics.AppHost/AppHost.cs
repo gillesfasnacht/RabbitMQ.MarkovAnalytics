@@ -1,4 +1,5 @@
 using RabbitMQ.MarkovAnalytics.AppHost.OpenTelemetryCollector;
+using Microsoft.Extensions.DependencyInjection;
 
 var builder = DistributedApplication.CreateBuilder(args);
 
@@ -153,5 +154,13 @@ var analyticsService = builder.AddDotnetProject("analytics-service", "../RabbitM
     .WaitFor(producer)
     .WaitFor(consumer)
     .WaitFor(otelCollector);
+
+if (builder.ExecutionContext.IsRunMode)
+{
+    StartupHealthCheck.DelayFirstCheck(builder.Services, rabbitmq.Resource, TimeSpan.FromSeconds(6));
+    StartupHealthCheck.DelayFirstCheck(builder.Services, grafana.Resource, TimeSpan.FromSeconds(6));
+    StartupHealthCheck.DelayFirstCheck(builder.Services, otelCollector.Resource, TimeSpan.FromSeconds(3));
+    builder.Services.AddHostedService<WorkerShutdown>();
+}
 
 builder.Build().Run();

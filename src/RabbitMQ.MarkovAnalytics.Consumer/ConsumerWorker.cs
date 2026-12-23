@@ -1,6 +1,8 @@
 ﻿using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
+using RabbitMQ.Client.Exceptions;
+using RabbitMQ.MarkovAnalytics.Messaging;
 using RabbitMQ.MarkovAnalytics.Consumer.Processing;
 using RabbitMQ.MarkovAnalytics.Contracts;
 using RabbitMQ.MarkovAnalytics.Contracts.Configuration;
@@ -62,18 +64,35 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
                 global: false,
                 cancellationToken: stoppingToken);
 
+            using var drain = new CancellationTokenSource();
+            using var registration = stoppingToken.Register(() => drain.CancelAfter(TimeSpan.FromSeconds(5)));
+            var gate = new SemaphoreSlim(1, 1);
             var consumer = new AsyncEventingBasicConsumer(channel);
 
             consumer.ReceivedAsync += async (_, delivery) =>
             {
-                await ProcessMessageAsync(
-                    channel,
-                    retryChannel,
-                    delivery,
-                    consumerName,
-                    durationSampler,
-                    outcomeSampler,
-                    stoppingToken);
+                // Leave queued deliveries unacknowledged for RabbitMQ to requeue on close.
+                await gate.WaitAsync();
+                try
+                {
+                    if (stoppingToken.IsCancellationRequested)
+                        return;
+
+                    await ProcessMessageAsync(channel, retryChannel, delivery, consumerName,
+                        durationSampler, outcomeSampler, stoppingToken, drain.Token);
+                }
+                catch (AlreadyClosedException ex) when (RabbitMqShutdown.IsExpected(ex, stoppingToken))
+                {
+                    logger.LogInformation("{ConsumerName} disconnected during shutdown.", consumerName);
+                }
+                catch (OperationCanceledException) when (drain.IsCancellationRequested)
+                {
+                    logger.LogInformation("{ConsumerName} reached its shutdown deadline.", consumerName);
+                }
+                finally
+                {
+                    gate.Release();
+                }
             };
 
             string consumerTag = await channel.BasicConsumeAsync(
@@ -92,14 +111,27 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
             {
                 // Normal application shutdown.
             }
-            finally
+
+            try
             {
+                // Finish the active delivery before cancelling the subscription or disposing either channel.
+                await gate.WaitAsync(drain.Token);
+                gate.Release();
+
                 if (channel.IsOpen)
                 {
                     await channel.BasicCancelAsync(
                         consumerTag,
-                        cancellationToken: CancellationToken.None);
+                        cancellationToken: drain.Token);
                 }
+            }
+            catch (AlreadyClosedException ex) when (RabbitMqShutdown.IsExpected(ex, stoppingToken))
+            {
+                logger.LogInformation("{ConsumerName} subscription already closed.", consumerName);
+            }
+            catch (OperationCanceledException) when (drain.IsCancellationRequested)
+            {
+                logger.LogInformation("{ConsumerName} closing channel after drain timeout.", consumerName);
             }
         }
 
@@ -110,6 +142,7 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
             string consumerName,
             DistributionSampler durationSampler,
             ProcessingOutcomeSampler outcomeSampler,
+            CancellationToken stoppingToken,
             CancellationToken cancellationToken)
         {
             long attemptStart = Stopwatch.GetTimestamp();
@@ -215,6 +248,10 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
                     cancellationToken: cancellationToken);
 
                 metrics.RejectedMessages.Add(1);
+            }
+            catch (AlreadyClosedException ex) when (RabbitMqShutdown.IsExpected(ex, stoppingToken))
+            {
+                throw;
             }
             catch (Exception exception)
             {

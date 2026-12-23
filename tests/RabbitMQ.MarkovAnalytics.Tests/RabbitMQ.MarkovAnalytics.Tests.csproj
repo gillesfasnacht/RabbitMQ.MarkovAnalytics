@@ -1,5 +1,6 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 	<ItemGroup>
+	  <ProjectReference Include="..\..\src\RabbitMQ.MarkovAnalytics.Messaging\RabbitMQ.MarkovAnalytics.Messaging.csproj" />
 	  <ProjectReference Include="..\..\src\RabbitMQ.MarkovAnalytics.Engine\RabbitMQ.MarkovAnalytics.Engine.csproj" />
 	  <ProjectReference Include="..\..\src\RabbitMQ.MarkovAnalytics.Observability\RabbitMQ.MarkovAnalytics.Observability.csproj" />
 	</ItemGroup>

@@ -1,7 +1,9 @@
 ﻿using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
+using RabbitMQ.Client.Exceptions;
 using RabbitMQ.MarkovAnalytics.Contracts;
 using RabbitMQ.MarkovAnalytics.Contracts.Configuration;
+using RabbitMQ.MarkovAnalytics.Messaging;
 using RabbitMQ.MarkovAnalytics.Messaging.Topology;
 using RabbitMQ.MarkovAnalytics.Statistics;
 using System.Diagnostics;
@@ -14,8 +16,7 @@ namespace RabbitMQ.MarkovAnalytics.Producer
         IRabbitMqTopologyInitializer topologyInitializer,
         IOptions<ExperimentOptions> options,
         ProducerMetrics metrics,
-        ILogger<ProducerWorker> logger)
-        : BackgroundService
+        ILogger<ProducerWorker> logger) : BackgroundService
     {
         private readonly ExperimentOptions _options = options.Value;
 
@@ -118,9 +119,13 @@ namespace RabbitMQ.MarkovAnalytics.Producer
                         Stopwatch.GetElapsedTime(publicationStart)
                             .TotalMilliseconds);
                 }
-                catch (OperationCanceledException)
-                    when (stoppingToken.IsCancellationRequested)
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
+                    break;
+                }
+                catch (AlreadyClosedException exception) when (RabbitMqShutdown.IsExpected(exception, stoppingToken))
+                {
+                    logger.LogInformation("RabbitMQ closed during shutdown. Publication of {MessageId} was not confirmed.", message.MessageId);
                     break;
                 }
                 catch (Exception exception)
