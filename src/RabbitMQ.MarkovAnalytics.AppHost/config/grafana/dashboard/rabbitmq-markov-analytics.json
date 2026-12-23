@@ -3929,7 +3929,7 @@
       "timezone": "browser",
       "to": "now"
     },
-    "title": "RabbitMQ — Markov Analytics Lab V2",
+    "title": "RabbitMQ — Markov Analytics Lab",
     "variables": [
       {
         "kind": "CustomVariable",
