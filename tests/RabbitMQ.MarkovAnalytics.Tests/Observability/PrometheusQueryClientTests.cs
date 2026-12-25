@@ -229,9 +229,7 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Observability
             HttpStatusCode statusCode,
             Action<HttpRequestMessage>? inspect) : HttpMessageHandler
         {
-            protected override Task<HttpResponseMessage> SendAsync(
-                HttpRequestMessage request,
-                CancellationToken cancellationToken)
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
@@ -243,6 +241,126 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Observability
                         Content = new StringContent(json, Encoding.UTF8, "application/json")
                     });
             }
+        }
+
+        [Fact]
+        public async Task QueryMatrixAsync_PreservesSampleTimestamps()
+        {
+            const string json =
+                """
+                {
+                  "status": "success",
+                  "data": {
+                    "resultType": "matrix",
+                    "result": [
+                      {
+                        "metric": {
+                          "__name__": "queue_messages"
+                        },
+                        "values": [
+                          [1760000000.125, "10"],
+                          [1760000005.125, "20"]
+                        ]
+                      }
+                    ]
+                  }
+                }
+                """;
+
+            using var httpClient = CreateHttpClient(
+                json,
+                inspect: request =>
+                {
+                    Assert.Equal("/api/v1/query", request.RequestUri!.AbsolutePath);
+                });
+
+            var client = new PrometheusQueryClient(httpClient);
+
+            var result = await client.QueryMatrixAsync(
+                "queue_messages[10s]",
+                EvaluationTime.AddSeconds(10),
+                TestContext.Current.CancellationToken);
+
+            var series = Assert.Single(result);
+
+            Assert.Equal("queue_messages", series.Labels["__name__"]);
+            Assert.Equal(2, series.Samples.Count);
+            Assert.Equal(EvaluationTime.AddMilliseconds(125), series.Samples[0].Timestamp);
+            Assert.Equal(EvaluationTime.AddSeconds(5).AddMilliseconds(125), series.Samples[1].Timestamp);
+            Assert.Equal(10.0, series.Samples[0].Value);
+            Assert.Equal(20.0, series.Samples[1].Value);
+        }
+
+        [Fact]
+        public async Task QueryMatrixAsync_EmptyResult_ReturnsEmptyList()
+        {
+            const string json =
+                """
+                {
+                  "status": "success",
+                  "data": {
+                    "resultType": "matrix",
+                    "result": []
+                  }
+                }
+                """;
+
+            using var httpClient = CreateHttpClient(json);
+
+            var client = new PrometheusQueryClient(httpClient);
+
+            var result = await client.QueryMatrixAsync(
+                "missing_metric[30s]",
+                EvaluationTime,
+                TestContext.Current.CancellationToken);
+
+            Assert.Empty(result);
+        }
+
+        [Fact]
+        public async Task QueryMatrixAsync_VectorResult_Throws()
+        {
+            using var httpClient = CreateHttpClient(VectorWithValue("10"));
+
+            var client = new PrometheusQueryClient(httpClient);
+
+            await Assert.ThrowsAsync<InvalidDataException>(
+                () => client.QueryMatrixAsync(
+                    "metric",
+                    EvaluationTime,
+                    TestContext.Current.CancellationToken));
+        }
+
+        [Fact]
+        public async Task QueryMatrixAsync_NonFiniteValue_Throws()
+        {
+            const string json =
+                """
+                {
+                  "status": "success",
+                  "data": {
+                    "resultType": "matrix",
+                    "result": [
+                      {
+                        "metric": {},
+                        "values": [
+                          [1760000000, "NaN"]
+                        ]
+                      }
+                    ]
+                  }
+                }
+                """;
+
+            using var httpClient = CreateHttpClient(json);
+
+            var client = new PrometheusQueryClient(httpClient);
+
+            await Assert.ThrowsAsync<InvalidDataException>(
+                () => client.QueryMatrixAsync(
+                    "metric[30s]",
+                    EvaluationTime,
+                    TestContext.Current.CancellationToken));
         }
     }
 }
