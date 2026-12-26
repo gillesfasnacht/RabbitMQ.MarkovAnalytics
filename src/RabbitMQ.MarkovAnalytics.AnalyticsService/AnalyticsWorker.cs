@@ -1,9 +1,12 @@
 ﻿using Microsoft.Extensions.Options;
 using RabbitMQ.MarkovAnalytics.AnalyticsService.Configuration;
 using RabbitMQ.MarkovAnalytics.Engine.Analysis;
+using RabbitMQ.MarkovAnalytics.Engine.Prediction;
+using RabbitMQ.MarkovAnalytics.Engine.Validation;
 using RabbitMQ.MarkovAnalytics.Observability.Calibration;
 using RabbitMQ.MarkovAnalytics.Observability.Observations;
 using RabbitMQ.MarkovAnalytics.Observability.Telemetry;
+using RabbitMQ.MarkovAnalytics.Observability.Validation;
 using System.Text.Json;
 
 namespace RabbitMQ.MarkovAnalytics.AnalyticsService
@@ -13,6 +16,7 @@ namespace RabbitMQ.MarkovAnalytics.AnalyticsService
         ModelCalibrationService calibrationService,
         RabbitMqAnalyticsModel analyticsModel,
         AnalyticsMetrics analyticsMetrics,
+        PendingBacklogForecastRegistry forecastRegistry,
         IOptions<AnalyticsServiceOptions> options,
         ILogger<AnalyticsWorker> logger) : BackgroundService
     {
@@ -27,12 +31,14 @@ namespace RabbitMQ.MarkovAnalytics.AnalyticsService
                 Warmup duration: {WarmupDuration}
                 Analysis interval: {AnalysisInterval}
                 Prediction horizon: {PredictionHorizon}
+                Sampled observation interval: {SampledObservationInterval}
                 Queue threshold: {QueueThreshold}
                 """,
                 _options.PrometheusBaseUrl,
                 _options.WarmupDuration,
                 _options.AnalysisInterval,
                 _options.PredictionHorizon,
+                _options.SampledObservationInterval,
                 _options.QueueThreshold);
 
             try
@@ -87,17 +93,33 @@ namespace RabbitMQ.MarkovAnalytics.AnalyticsService
             using var scope = scopeFactory.CreateScope();
 
             var observationProvider = scope.ServiceProvider.GetRequiredService<RabbitMqObservationProvider>();
+
             var evaluationTime = DateTimeOffset.UtcNow;
 
-            // ============================================================
+            // ====================================================
             // 1. Collect synchronized Prometheus observations.
-            // ============================================================
+            // ====================================================
 
             var observation = await observationProvider.CollectAsync(evaluationTime, cancellationToken);
 
-            // ============================================================
-            // 2. Calibrate the mathematical model.
-            // ============================================================
+            // ====================================================
+            // 2. Report actual Prometheus scrape synchronization.
+            // ====================================================
+
+            logger.LogInformation(
+                """
+                === SCRAPE SYNCHRONIZATION ===
+                Evaluation time: {EvaluationTime:O}
+                Scrape timestamp: {ScrapeTimestamp:O}
+                Scrape age: {ScrapeAgeMs:F3} ms
+                """,
+                observation.EvaluationTime,
+                observation.ScrapeTimestamp,
+                observation.ScrapeAge?.TotalMilliseconds);
+
+            // ====================================================
+            // 3. Calibrate the mathematical model.
+            // ====================================================
 
             var calibration = calibrationService.Calibrate(observation, _options.ToCalibrationOptions());
 
@@ -119,21 +141,69 @@ namespace RabbitMQ.MarkovAnalytics.AnalyticsService
                 return;
             }
 
-            // ============================================================
-            // 3. Run the analytical engine.
-            // ============================================================
+            // ====================================================
+            // 4. Build the nominal observation schedule.
+            // ====================================================
+
+            parameters = parameters with
+            {
+                SampledObservationOffsets = SampledObservationSchedule.CreateRegularOffsets(parameters.PredictionHorizon, _options.SampledObservationInterval)
+            };
+
+            // ====================================================
+            // 5. Run the analytical engine.
+            // ====================================================
 
             var result = analyticsModel.Calculate(parameters, maxStateUpdates: _options.MaxStateUpdates, cancellationToken: cancellationToken);
 
-            // ============================================================
-            // 4. Publish predictive OpenTelemetry metrics.
-            // ============================================================
+            // ====================================================
+            // 6. Publish predictive OpenTelemetry metrics.
+            // ====================================================
 
             analyticsMetrics.Publish(result, observation.EvaluationTime);
 
-            // ============================================================
-            // 5. Report the calibrated parameters.
-            // ============================================================
+            // ====================================================
+            // 7. Register the continuous backlog forecast
+            //    for future validation.
+            // ====================================================
+
+            if (result.BacklogRisk.Horizon > TimeSpan.Zero)
+            {
+                var forecast = new BacklogForecast(EvaluationTime: observation.EvaluationTime, Prediction: result.BacklogRisk);
+
+                if (DateTimeOffset.UtcNow < forecast.EndTime)
+                {
+                    var registrationStatus = forecastRegistry.Register(forecast);
+
+                    if (registrationStatus == ForecastRegistrationStatus.Registered)
+                    {
+                        logger.LogInformation(
+                            """
+                            === FORECAST REGISTERED ===
+                            Evaluation time: {EvaluationTime}
+                            Forecast end time: {EndTime}
+                            Predicted backlog risk: {Probability:P4}
+                            Pending forecasts: {PendingCount}
+                            """,
+                            forecast.EvaluationTime,
+                            forecast.EndTime,
+                            forecast.Prediction.Probability,
+                            forecastRegistry.Count);
+                    }
+                    else
+                    {
+                        logger.LogWarning("Forecast registration rejected: {Status}.", registrationStatus);
+                    }
+                }
+                else
+                {
+                    logger.LogWarning("Forecast already expired before registration.");
+                }
+            }
+
+            // ====================================================
+            // 8. Report the calibrated parameters.
+            // ====================================================
 
             logger.LogInformation(
                 """
@@ -158,9 +228,9 @@ namespace RabbitMQ.MarkovAnalytics.AnalyticsService
                 observation.TotalSampledOutcomes,
                 parameters.InitialSystemMessages);
 
-            // ============================================================
-            // 6. Report predictions.
-            // ============================================================
+            // ====================================================
+            // 9. Report continuous predictions.
+            // ====================================================
 
             logger.LogInformation(
                 """
@@ -189,9 +259,46 @@ namespace RabbitMQ.MarkovAnalytics.AnalyticsService
                 result.MinimumConsumerCount,
                 result.RecommendedConsumerCount);
 
-            // ============================================================
-            // 7. Report stationary metrics when available.
-            // ============================================================
+            // ====================================================
+            // 10. Report sampled backlog predictions.
+            // ====================================================
+
+            if (result.SampledBacklogRisk is { } sampledRisk)
+            {
+                logger.LogInformation(
+                    """
+                    === SAMPLED BACKLOG PREDICTION ===
+                    Continuous backlog risk: {ContinuousRisk:P6}
+                    Sampled backlog risk: {SampledRisk:P6}
+                    Sampled risk upper bound: {UpperBound:P6}
+                    Observation interval: {ObservationInterval}
+                    Observation count: {ObservationCount}
+                    Poisson truncation error: {PoissonError:E4}
+                    State truncation error: {StateError:E4}
+                    Total truncation error: {TotalError:E4}
+                    Maximum system messages: {MaximumSystemMessages}
+                    Numerically usable: {NumericallyUsable}
+                    """,
+                    result.BacklogRisk.Probability,
+                    sampledRisk.Probability,
+                    sampledRisk.ProbabilityUpperBound,
+                    _options.SampledObservationInterval,
+                    sampledRisk.ObservationCount,
+                    sampledRisk.PoissonTruncationErrorBound,
+                    sampledRisk.StateTruncationErrorBound,
+                    sampledRisk.TotalTruncationErrorBound,
+                    sampledRisk.MaximumSystemMessages,
+                    result.IsSampledBacklogRiskNumericallyUsable);
+            }
+            else if (
+                result.SampledBacklogRiskUnavailableReason is { } reason)
+            {
+                logger.LogWarning("Sampled backlog risk unavailable: {Reason}", reason);
+            }
+
+            // ====================================================
+            // 11. Report stationary metrics when available.
+            // ====================================================
 
             if (result.Queueing.StationaryMetrics is { } stationary)
             {

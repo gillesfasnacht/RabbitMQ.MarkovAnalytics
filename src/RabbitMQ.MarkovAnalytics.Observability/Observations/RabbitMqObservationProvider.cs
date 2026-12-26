@@ -9,7 +9,6 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Observations
         public async Task<RabbitMqObservation> CollectAsync(DateTimeOffset evaluationTime, CancellationToken cancellationToken = default)
         {
             var samples = await _queryClient.QueryVectorAsync(RabbitMqObservationQueries.Snapshot, evaluationTime, cancellationToken);
-
             var measurements = new Dictionary<string, double>(StringComparer.Ordinal);
 
             foreach (var sample in samples)
@@ -39,6 +38,8 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Observations
                 throw new InvalidDataException("Consumer count exceeds the supported range.");
             }
 
+            DateTimeOffset scrapeTimestamp = ReadScrapeTimestamp(measurements, evaluationTime);
+
             return new RabbitMqObservation(
                 EvaluationTime: evaluationTime.ToUniversalTime(),
                 MeasurementWindow: RabbitMqObservationQueries.MeasurementWindow,
@@ -50,7 +51,10 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Observations
                 FailureCount: ReadMeasurement(measurements, "sampled_failure_count"),
                 ReadyMessages: ReadCount(measurements, "ready_messages"),
                 UnacknowledgedMessages: ReadCount(measurements, "unacked_messages"),
-                ConsumerCount: (int)consumerCount);
+                ConsumerCount: (int)consumerCount)
+                {
+                    ScrapeTimestamp = scrapeTimestamp
+                };
         }
 
         private static double ReadMeasurement(IReadOnlyDictionary<string, double> measurements, string name)
@@ -80,6 +84,43 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Observations
             }
 
             return checked((long)value);
+        }
+
+        private static DateTimeOffset ReadScrapeTimestamp(IReadOnlyDictionary<string, double> measurements, DateTimeOffset evaluationTime)
+        {
+            var readyTimestamp = ReadTimestamp(measurements, "ready_scrape_timestamp");
+            var unackedTimestamp = ReadTimestamp(measurements, "unacked_scrape_timestamp");
+            var consumersTimestamp = ReadTimestamp(measurements, "consumers_scrape_timestamp");
+            var brokerTimestamp = ReadTimestamp(measurements, "broker_scrape_timestamp");
+
+            // All measurements must originate from the same scrape.
+
+            if (readyTimestamp != unackedTimestamp || readyTimestamp != consumersTimestamp || readyTimestamp != brokerTimestamp)
+            {
+                throw new InvalidDataException("RabbitMQ scrape timestamps are inconsistent.");
+            }
+
+            // Reject observations originating after the evaluation time.
+
+            if (readyTimestamp > evaluationTime)
+            {
+                throw new InvalidDataException("RabbitMQ scrape timestamp is in the future.");
+            }
+
+            return readyTimestamp;
+        }
+
+        private static DateTimeOffset ReadTimestamp(IReadOnlyDictionary<string, double> measurements, string name)
+        {
+            double seconds = ReadMeasurement(measurements, name);
+            double milliseconds = Math.Round(seconds * 1000.0, MidpointRounding.AwayFromZero);
+
+            if (!double.IsFinite(milliseconds) || milliseconds < 0 || milliseconds > DateTimeOffset.MaxValue.ToUnixTimeMilliseconds())
+            {
+                throw new InvalidDataException($"Invalid scrape timestamp: {name}.");
+            }
+
+            return DateTimeOffset.FromUnixTimeMilliseconds((long)milliseconds);
         }
     }
 }

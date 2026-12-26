@@ -140,14 +140,17 @@ var producer = builder.AddDotnetProject("producer", "../RabbitMQ.MarkovAnalytics
     .WaitFor(otelCollector);
 
 // --- 11. RabbitMQ Consumer ---
-
+//
 var consumer = builder.AddDotnetProject("consumer", "../RabbitMQ.MarkovAnalytics.Consumer/RabbitMQ.MarkovAnalytics.Consumer.csproj")
     .WithReference(rabbitmq)
     .WaitFor(rabbitmq)
     .WaitFor(otelCollector);
 
 // --- 12. Analytics Service ---
-
+//
+// The analytics service is a background worker that validates predictions and records statistics.
+// It depends on RabbitMQ, Prometheus, and the OpenTelemetry Collector.
+//
 var analyticsService = builder.AddDotnetProject("analytics-service", "../RabbitMQ.MarkovAnalytics.AnalyticsService/RabbitMQ.MarkovAnalytics.AnalyticsService.csproj")
     .WithEnvironment("Analytics__PrometheusBaseUrl", prometheus.GetEndpoint("http"))
     .WaitFor(prometheus)
@@ -166,8 +169,7 @@ if (builder.ExecutionContext.IsRunMode)
         {
             // The dashboard binds its own Kestrel endpoints from ASPNETCORE_URLS.
             // Clear only the extra generic binding, never the project URLs.
-            e.Resource.Annotations.Add(new EnvironmentCallbackAnnotation(context =>
-                context.EnvironmentVariables["URLS"] = string.Empty));
+            e.Resource.Annotations.Add(new EnvironmentCallbackAnnotation(context => context.EnvironmentVariables["URLS"] = string.Empty));
         }
         return Task.CompletedTask;
     });
@@ -179,6 +181,7 @@ if (builder.ExecutionContext.IsRunMode)
     StartupHealthCheck.DelayFirstCheck(builder.Services, otelCollector.Resource, TimeSpan.FromSeconds(3));
     // The project process is Running before Kestrel starts accepting HTTPS requests.
     StartupHealthCheck.DelayFirstCheck(builder.Services, apiService.Resource, TimeSpan.FromSeconds(3));
+
     builder.Services.AddHostedService<WorkerShutdown>();
 }
 

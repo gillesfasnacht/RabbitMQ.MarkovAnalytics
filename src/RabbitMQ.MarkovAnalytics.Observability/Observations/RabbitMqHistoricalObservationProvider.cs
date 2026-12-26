@@ -96,15 +96,9 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Observations
 
                 // All measurements must originate from the same
                 // actual scrape timestamp.
-                if (!ready.TryGetValue(
-                        timestamp,
-                        out double readyValue) ||
-                    !unacked.TryGetValue(
-                        timestamp,
-                        out double unackedValue) ||
-                    !consumers.TryGetValue(
-                        timestamp,
-                        out double consumerValue))
+                if (!ready.TryGetValue(timestamp, out double readyValue) ||
+                    !unacked.TryGetValue(timestamp, out double unackedValue) ||
+                    !consumers.TryGetValue(timestamp, out double consumerValue))
                 {
                     continue;
                 }
@@ -120,10 +114,7 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Observations
 
                 long systemMessages = checked(readyMessages + unacknowledgedMessages);
 
-                observations.Add(new BacklogObservation(
-                    Timestamp: timestamp,
-                    SystemMessages: systemMessages,
-                    ConsumerCount: (int)consumerCount));
+                observations.Add(new BacklogObservation(Timestamp: timestamp, SystemMessages: systemMessages, ConsumerCount: (int)consumerCount));
             }
 
             return observations.AsReadOnly();
@@ -135,10 +126,7 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Observations
             DateTimeOffset startTime,
             DateTimeOffset endTime)
         {
-            var matchingSeries = series
-                .Where(item => item.Labels.TryGetValue("__name__", out string? name) && name == metricName)
-                .ToArray();
-
+            var matchingSeries = series.Where(item => item.Labels.TryGetValue("__name__", out string? name) && name == metricName).ToArray();
             var measurements = new Dictionary<DateTimeOffset, double>();
 
             // Missing data must remain missing.

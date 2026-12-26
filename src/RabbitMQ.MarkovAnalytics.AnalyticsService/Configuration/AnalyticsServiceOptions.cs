@@ -16,6 +16,8 @@ namespace RabbitMQ.MarkovAnalytics.AnalyticsService.Configuration
 
         public TimeSpan PredictionHorizon { get; set; } = TimeSpan.FromSeconds(30);
 
+        public TimeSpan SampledObservationInterval { get; set; } = TimeSpan.FromSeconds(5);
+
         public int QueueThreshold { get; set; } = 20;
 
         public int MaxRetries { get; set; } = 3;

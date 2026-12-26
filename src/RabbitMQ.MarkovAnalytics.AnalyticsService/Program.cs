@@ -2,10 +2,14 @@ using Microsoft.Extensions.Options;
 using RabbitMQ.MarkovAnalytics.AnalyticsService;
 using RabbitMQ.MarkovAnalytics.AnalyticsService.Configuration;
 using RabbitMQ.MarkovAnalytics.Engine.Analysis;
+using RabbitMQ.MarkovAnalytics.Engine.Prediction;
+using RabbitMQ.MarkovAnalytics.Engine.Validation;
+using RabbitMQ.MarkovAnalytics.Engine.Validation.Statistics;
 using RabbitMQ.MarkovAnalytics.Observability.Calibration;
 using RabbitMQ.MarkovAnalytics.Observability.Observations;
 using RabbitMQ.MarkovAnalytics.Observability.Prometheus;
 using RabbitMQ.MarkovAnalytics.Observability.Telemetry;
+using RabbitMQ.MarkovAnalytics.Observability.Validation;
 
 var builder = Host.CreateApplicationBuilder(args);
 
@@ -48,8 +52,14 @@ builder.Services
             options.TargetUtilization < 1 &&
             double.IsFinite(
                 options.MaximumAttemptRateRelativeDifference) &&
-            options.MaximumAttemptRateRelativeDifference >= 0 &&
-            options.MaximumAttemptRateRelativeDifference <= 1, "Invalid analytics thresholds.")
+                options.MaximumAttemptRateRelativeDifference >= 0 &&
+                options.MaximumAttemptRateRelativeDifference <= 1, "Invalid analytics thresholds.")
+    .Validate(
+        options =>
+            options.SampledObservationInterval > TimeSpan.Zero &&
+            options.SampledObservationInterval <= TimeSpan.FromHours(1) &&
+            options.PredictionHorizon.Ticks /
+            options.SampledObservationInterval.Ticks <= SampledObservationSchedule.MaximumObservationCount, "Invalid sampled observation configuration.")
     .ValidateOnStart();
 
 // Prometheus HTTP client.
@@ -70,9 +80,7 @@ builder.Services.AddScoped<RabbitMqObservationProvider>();
 // Mathematical services.
 
 builder.Services.AddSingleton<ModelCalibrationService>();
-
 builder.Services.AddSingleton<RabbitMqAnalyticsModel>();
-
 builder.Services.AddSingleton<AnalyticsMetrics>();
 
 builder.Services.AddOpenTelemetry()
@@ -81,9 +89,28 @@ builder.Services.AddOpenTelemetry()
         metrics.AddMeter(AnalyticsMetrics.MeterName);
     });
 
-// Background service.
+// ========================================================
+// Prediction validation services.
+// ========================================================
+
+builder.Services.AddSingleton(_ => new PendingBacklogForecastRegistry(capacity: 256, ingestionGracePeriod: TimeSpan.FromSeconds(10)));
+builder.Services.AddSingleton<BacklogPredictionValidator>();
+builder.Services.AddSingleton(_ => new BacklogValidationStatistics(calibrationBinCount: 10));
+builder.Services.AddScoped<IBacklogHistoricalObservationProvider, RabbitMqHistoricalObservationProvider>();
+
+builder.Services.AddScoped(services =>
+    new PredictionValidationService(
+        registry: services.GetRequiredService<PendingBacklogForecastRegistry>(),
+        observationProvider: services.GetRequiredService<IBacklogHistoricalObservationProvider>(),
+        validator: services.GetRequiredService<BacklogPredictionValidator>(),
+        maximumObservationGap: TimeSpan.FromSeconds(7.5),
+        maximumValidationDelay: TimeSpan.FromMinutes(5),
+        maximumBatchSize: 32));
+
+// Background services.
 
 builder.Services.AddHostedService<AnalyticsWorker>();
+builder.Services.AddHostedService<PredictionValidationWorker>();
 
 var host = builder.Build();
 

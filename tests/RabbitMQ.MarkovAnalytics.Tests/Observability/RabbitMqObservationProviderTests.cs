@@ -26,8 +26,12 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Observability
                 ["ready_messages"] = 2,
                 ["unacked_messages"] = 3,
                 ["consumers"] = 6,
+                ["broker_up"] = 1,
 
-                ["broker_up"] = 1
+                ["ready_scrape_timestamp"] = 1_759_999_997.647,
+                ["unacked_scrape_timestamp"] = 1_759_999_997.647,
+                ["consumers_scrape_timestamp"] = 1_759_999_997.647,
+                ["broker_scrape_timestamp"] = 1_759_999_997.647
             };
 
         [Fact]
@@ -57,6 +61,9 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Observability
             Assert.Equal(3L, result.UnacknowledgedMessages);
             Assert.Equal(5L, result.InitialSystemMessages);
             Assert.Equal(6, result.ConsumerCount);
+
+            Assert.Equal(EvaluationTime.AddMilliseconds(-2353), result.ScrapeTimestamp!.Value);
+            Assert.Equal(TimeSpan.FromMilliseconds(2353), result.ScrapeAge!.Value);
         }
 
         [Fact]
@@ -160,6 +167,53 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Observability
             var measurements = CreateMeasurements();
 
             measurements["broker_up"] = 0;
+
+            using var httpClient = CreateHttpClient(measurements);
+
+            var provider = CreateProvider(httpClient);
+
+            await Assert.ThrowsAsync<InvalidDataException>(() => provider.CollectAsync(EvaluationTime, TestContext.Current.CancellationToken));
+        }
+
+        [Fact]
+        public async Task CollectAsync_MissingScrapeTimestamp_Throws()
+        {
+            var measurements = CreateMeasurements();
+
+            measurements.Remove("ready_scrape_timestamp");
+
+            using var httpClient = CreateHttpClient(measurements);
+
+            var provider = CreateProvider(httpClient);
+
+            await Assert.ThrowsAsync<InvalidDataException>(() => provider.CollectAsync(EvaluationTime, TestContext.Current.CancellationToken));
+        }
+
+        [Fact]
+        public async Task CollectAsync_InconsistentScrapeTimestamps_Throws()
+        {
+            var measurements = CreateMeasurements();
+
+            measurements["unacked_scrape_timestamp"] -= 5.0;
+
+            using var httpClient = CreateHttpClient(measurements);
+
+            var provider = CreateProvider(httpClient);
+
+            await Assert.ThrowsAsync<InvalidDataException>(() => provider.CollectAsync(EvaluationTime, TestContext.Current.CancellationToken));
+        }
+
+        [Fact]
+        public async Task CollectAsync_FutureScrapeTimestamp_Throws()
+        {
+            var measurements = CreateMeasurements();
+
+            double futureTimestamp = EvaluationTime.ToUnixTimeSeconds() + 1.0;
+
+            measurements["ready_scrape_timestamp"] = futureTimestamp;
+            measurements["unacked_scrape_timestamp"] = futureTimestamp;
+            measurements["consumers_scrape_timestamp"] = futureTimestamp;
+            measurements["broker_scrape_timestamp"] = futureTimestamp;
 
             using var httpClient = CreateHttpClient(measurements);
 

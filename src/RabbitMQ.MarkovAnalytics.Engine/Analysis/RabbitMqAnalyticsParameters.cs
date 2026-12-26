@@ -5,5 +5,12 @@
         long InitialSystemMessages,
         int QueueThreshold,
         TimeSpan PredictionHorizon,
-        double TargetUtilization = 0.80);
+        double TargetUtilization = 0.80)
+    {
+        public IReadOnlyList<TimeSpan> SampledObservationOffsets
+        {
+            get;
+            init;
+        } = Array.Empty<TimeSpan>();
+    }
 }

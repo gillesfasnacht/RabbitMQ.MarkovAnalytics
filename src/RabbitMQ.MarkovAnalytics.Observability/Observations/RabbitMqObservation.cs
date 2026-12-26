@@ -20,5 +20,9 @@
         public double? MeanAttemptDurationMs => CompletedAttemptRate > 0 ? AttemptDurationSumRate / CompletedAttemptRate : null;
 
         public long InitialSystemMessages => checked(ReadyMessages + UnacknowledgedMessages);
+
+        public DateTimeOffset? ScrapeTimestamp { get; init; }
+
+        public TimeSpan? ScrapeAge => ScrapeTimestamp is { } timestamp ? EvaluationTime - timestamp : null;
     }
 }

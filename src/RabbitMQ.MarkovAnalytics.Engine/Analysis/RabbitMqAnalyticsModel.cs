@@ -1,8 +1,5 @@
 ﻿using RabbitMQ.MarkovAnalytics.Engine.Prediction;
 using RabbitMQ.MarkovAnalytics.Engine.Queueing;
-using System;
-using System.Collections.Generic;
-using System.Text;
 
 namespace RabbitMQ.MarkovAnalytics.Engine.Analysis
 {
@@ -14,6 +11,8 @@ namespace RabbitMQ.MarkovAnalytics.Engine.Analysis
 
         private readonly MmcBacklogRiskModel _backlogRiskModel = new();
 
+        private readonly MmcSampledBacklogRiskModel _sampledBacklogRiskModel = new();
+
         private readonly CapacityPlanner _capacityPlanner = new();
 
         public RabbitMqAnalyticsResult Calculate(
@@ -23,38 +22,43 @@ namespace RabbitMQ.MarkovAnalytics.Engine.Analysis
             CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(parameters);
+            ArgumentNullException.ThrowIfNull(parameters.SampledObservationOffsets);
 
             cancellationToken.ThrowIfCancellationRequested();
 
+            // ====================================================
             // 1. Calculate retry-aware workload.
+            // ====================================================
 
             var load = _loadModel.Calculate(parameters.Load);
 
+            // ====================================================
             // 2. Build the effective M/M/c parameters.
+            // ====================================================
 
             var mmcParameters = new MmcParameters(
                 ArrivalRate: load.EffectiveArrivalRate,
                 ServiceRate: parameters.Load.ServiceRatePerConsumer,
                 ConsumerCount: parameters.Load.ConsumerCount);
 
+            // ====================================================
             // 3. Calculate queueing metrics.
+            // ====================================================
 
             var queueing = _queueingModel.Calculate(mmcParameters);
 
+            // ====================================================
             // 4. Calculate capacity recommendations.
+            // ====================================================
 
-            var minimumConsumerCount =
-                _capacityPlanner.GetMinimumConsumerCount(
-                    mmcParameters.ArrivalRate,
-                    mmcParameters.ServiceRate);
+            var minimumConsumerCount = _capacityPlanner.GetMinimumConsumerCount(mmcParameters.ArrivalRate, mmcParameters.ServiceRate);
 
             var recommendedConsumerCount =
-                _capacityPlanner.GetConsumerCountForTargetUtilization(
-                    mmcParameters.ArrivalRate,
-                    mmcParameters.ServiceRate,
-                    parameters.TargetUtilization);
+                _capacityPlanner.GetConsumerCountForTargetUtilization(mmcParameters.ArrivalRate, mmcParameters.ServiceRate, parameters.TargetUtilization);
 
-            // 5. Calculate transient backlog risk.
+            // ====================================================
+            // 5. Calculate continuous transient backlog risk.
+            // ====================================================
 
             var backlogRisk = _backlogRiskModel.Calculate(
                 parameters: mmcParameters,
@@ -65,8 +69,42 @@ namespace RabbitMQ.MarkovAnalytics.Engine.Analysis
                 maxStateUpdates: maxStateUpdates,
                 cancellationToken: cancellationToken);
 
-            // 6. Calculate stationary backlog probability
-            // only when the system is stable.
+            // ====================================================
+            // 6. Calculate sampled transient backlog risk.
+            // ====================================================
+
+            SampledBacklogRiskResult? sampledBacklogRisk = null;
+
+            string? sampledBacklogRiskUnavailableReason = null;
+
+            if (parameters.SampledObservationOffsets.Count > 0)
+            {
+                try
+                {
+                    sampledBacklogRisk =
+                        _sampledBacklogRiskModel.Calculate(
+                            parameters: mmcParameters,
+                            initialSystemMessages: parameters.InitialSystemMessages,
+                            queueThreshold: parameters.QueueThreshold,
+                            horizon: parameters.PredictionHorizon,
+                            observationOffsets: parameters.SampledObservationOffsets,
+                            tolerance: predictionTolerance,
+                            maxStateUpdates: maxStateUpdates,
+                            cancellationToken: cancellationToken);
+                }
+                catch (InvalidOperationException exception)
+                {
+                    // Preserve the continuous prediction when
+                    // the sampled model exceeds its numerical
+                    // or computation limits.
+
+                    sampledBacklogRiskUnavailableReason = exception.Message;
+                }
+            }
+
+            // ====================================================
+            // 7. Calculate stationary backlog probability.
+            // ====================================================
 
             double? stationaryBacklogProbability = null;
 
@@ -77,7 +115,9 @@ namespace RabbitMQ.MarkovAnalytics.Engine.Analysis
                 stationaryBacklogProbability = distribution.GetQueueTailProbability(parameters.QueueThreshold);
             }
 
-            // 7. Aggregate all analytical results.
+            // ====================================================
+            // 8. Aggregate all analytical results.
+            // ====================================================
 
             return new RabbitMqAnalyticsResult(
                 Parameters: parameters,
@@ -86,7 +126,12 @@ namespace RabbitMQ.MarkovAnalytics.Engine.Analysis
                 BacklogRisk: backlogRisk,
                 StationaryBacklogProbability: stationaryBacklogProbability,
                 MinimumConsumerCount: minimumConsumerCount,
-                RecommendedConsumerCount: recommendedConsumerCount);
+                RecommendedConsumerCount: recommendedConsumerCount)
+            {
+                SampledBacklogRisk = sampledBacklogRisk,
+
+                SampledBacklogRiskUnavailableReason = sampledBacklogRiskUnavailableReason
+            };
         }
     }
 }

@@ -24,5 +24,25 @@ namespace RabbitMQ.MarkovAnalytics.Engine.Analysis
         public int AdditionalConsumersRequired => Math.Max(0, RecommendedConsumerCount - Parameters.Load.ConsumerCount);
 
         public bool IsTargetUtilizationExceeded => Queueing.TrafficIntensity > Parameters.TargetUtilization;
+
+        public const double MaximumSampledRiskTruncationError = 1e-6;
+
+        public SampledBacklogRiskResult? SampledBacklogRisk
+        {
+            get;
+            init;
+        }
+
+        public string? SampledBacklogRiskUnavailableReason
+        {
+            get;
+            init;
+        }
+
+        public bool IsSampledBacklogRiskNumericallyUsable =>
+            SampledBacklogRisk is
+            {
+                TotalTruncationErrorBound: <= MaximumSampledRiskTruncationError
+            };
     }
 }

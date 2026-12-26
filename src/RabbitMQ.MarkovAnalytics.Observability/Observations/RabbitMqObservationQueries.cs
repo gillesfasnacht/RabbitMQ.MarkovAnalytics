@@ -28,7 +28,11 @@
                 Tag(QueueMetric("rabbitmq_detailed_queue_messages_ready"), "ready_messages"),
                 Tag(QueueMetric("rabbitmq_detailed_queue_messages_unacked"), "unacked_messages"),
                 Tag(QueueMetric("rabbitmq_detailed_queue_consumers"), "consumers"),
-                Tag($"sum(up{BrokerSelector})", "broker_up")
+                Tag($"sum(up{BrokerSelector})", "broker_up"),
+                Tag(QueueTimestamp("rabbitmq_detailed_queue_messages_ready"), "ready_scrape_timestamp"),
+                Tag(QueueTimestamp("rabbitmq_detailed_queue_messages_unacked"), "unacked_scrape_timestamp"),
+                Tag(QueueTimestamp("rabbitmq_detailed_queue_consumers"), "consumers_scrape_timestamp"),
+                Tag($"timestamp(up{BrokerSelector})", "broker_scrape_timestamp")
             });
 
         private static string Rate(string metric) => $"sum(rate({metric}[{WindowMinutes}m]))";
@@ -47,5 +51,7 @@
               "measurement", "{measurement}", "__name__", ".*"
             )
             """;
+
+        private static string QueueTimestamp(string metric) => $"timestamp({metric}{QueueSelector})";
     }
 }

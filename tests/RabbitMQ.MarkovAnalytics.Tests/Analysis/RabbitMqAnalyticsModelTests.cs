@@ -1,5 +1,6 @@
 ﻿using RabbitMQ.MarkovAnalytics.Engine.Analysis;
 using RabbitMQ.MarkovAnalytics.Engine.Markov;
+using RabbitMQ.MarkovAnalytics.Engine.Prediction;
 using RabbitMQ.MarkovAnalytics.Engine.Queueing;
 using Xunit;
 
@@ -28,8 +29,7 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Analysis
                         MaxRetries: 3)),
                 InitialSystemMessages: initialSystemMessages,
                 QueueThreshold: queueThreshold,
-                PredictionHorizon:
-                    TimeSpan.FromSeconds(horizonSeconds),
+                PredictionHorizon: TimeSpan.FromSeconds(horizonSeconds),
                 TargetUtilization: targetUtilization);
         }
 
@@ -93,9 +93,7 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Analysis
             Assert.Equal(0.0, result.Load.EffectiveArrivalRate);
             Assert.Equal(0.0, result.Queueing.TrafficIntensity);
             Assert.Equal(0.0, result.BacklogRisk.Probability);
-
             Assert.Equal(0.0, result.StationaryBacklogProbability!.Value);
-
             Assert.Equal(1, result.MinimumConsumerCount);
             Assert.Equal(1, result.RecommendedConsumerCount);
             Assert.Equal(0, result.AdditionalConsumersRequired);
@@ -134,6 +132,86 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Analysis
         public void Calculate_ComputationBudgetExceeded_Throws()
         {
             Assert.Throws<InvalidOperationException>(() => _model.Calculate(CreateParameters(), maxStateUpdates: 1, cancellationToken: TestContext.Current.CancellationToken));
+        }
+
+        [Fact]
+        public void Calculate_WithoutSchedule_ShouldPreserveExistingBehavior()
+        {
+            var result = _model.Calculate(CreateParameters(), cancellationToken: TestContext.Current.CancellationToken);
+
+            Assert.Null(result.SampledBacklogRisk);
+            Assert.Null(result.SampledBacklogRiskUnavailableReason);
+
+            Assert.False(result.IsSampledBacklogRiskNumericallyUsable);
+        }
+
+        [Fact]
+        public void Calculate_WithSchedule_ShouldAggregateSampledModel()
+        {
+            var parameters = CreateParameters(horizonSeconds: 30.0) with
+            {
+                SampledObservationOffsets = SampledObservationSchedule.CreateRegularOffsets(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(5))
+            };
+
+            var result = _model.Calculate(parameters, cancellationToken: TestContext.Current.CancellationToken);
+
+            Assert.NotNull(result.SampledBacklogRisk);
+
+            var sampled = result.SampledBacklogRisk!;
+
+            Assert.Equal(6, sampled.ObservationCount);
+            Assert.Equal(result.Load.EffectiveArrivalRate, sampled.Parameters.ArrivalRate);
+            Assert.Equal(result.BacklogRisk.Parameters, sampled.Parameters);
+
+            Assert.True(result.IsSampledBacklogRiskNumericallyUsable);
+            Assert.True(sampled.ProbabilityUpperBound <= result.BacklogRisk.Probability + 1e-8);
+        }
+
+        [Fact]
+        public void Calculate_SampledRisk_ShouldMatchDirectModel()
+        {
+            var parameters = CreateParameters(horizonSeconds: 30.0) with
+            {
+                SampledObservationOffsets = SampledObservationSchedule.CreateRegularOffsets(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(5))
+            };
+
+            var result = _model.Calculate(parameters, cancellationToken: TestContext.Current.CancellationToken);
+
+            var directModel = new MmcSampledBacklogRiskModel();
+
+            var expected = directModel.Calculate(
+                parameters: result.BacklogRisk.Parameters,
+                initialSystemMessages: parameters.InitialSystemMessages,
+                queueThreshold: parameters.QueueThreshold,
+                horizon: parameters.PredictionHorizon,
+                observationOffsets: parameters.SampledObservationOffsets,
+                cancellationToken: TestContext.Current.CancellationToken);
+
+            Assert.NotNull(result.SampledBacklogRisk);
+
+            Assert.Equal(expected.Probability, result.SampledBacklogRisk!.Probability, 12);
+        }
+
+        [Fact]
+        public void Calculate_SampledBudgetExceeded_ShouldPreserveContinuousRisk()
+        {
+            var parameters = CreateParameters(arrivalRate: 0.0, initialSystemMessages: 0) with
+            {
+                SampledObservationOffsets =
+                [
+                    TimeSpan.FromSeconds(1)
+                ]
+            };
+
+            var result = _model.Calculate(
+                parameters,
+                maxStateUpdates: 1,
+                cancellationToken: TestContext.Current.CancellationToken);
+
+            Assert.Equal(0.0, result.BacklogRisk.Probability);
+            Assert.Null(result.SampledBacklogRisk);
+            Assert.NotNull(result.SampledBacklogRiskUnavailableReason);
+            Assert.False(result.IsSampledBacklogRiskNumericallyUsable);
         }
 
         [Theory]

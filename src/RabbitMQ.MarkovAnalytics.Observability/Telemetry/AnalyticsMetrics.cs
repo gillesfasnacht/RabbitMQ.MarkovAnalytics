@@ -61,6 +61,14 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Telemetry
             Register("minimum_consumer_count", s => s.Result.MinimumConsumerCount);
             Register("recommended_consumer_count", s => s.Result.RecommendedConsumerCount);
             Register("additional_consumer_count", s => s.Result.AdditionalConsumersRequired);
+
+            // Sampled backlog prediction.
+
+            Register("sampled_backlog_risk", snapshot => snapshot.Result.IsSampledBacklogRiskNumericallyUsable ? snapshot.Result.SampledBacklogRisk?.Probability : null);
+            Register("sampled_backlog_risk_upper_bound", snapshot => snapshot.Result.SampledBacklogRisk?.ProbabilityUpperBound);
+            Register("sampled_backlog_truncation_error_bound", snapshot => snapshot.Result.SampledBacklogRisk?.TotalTruncationErrorBound);
+            Register("sampled_backlog_observation_count", snapshot => snapshot.Result.SampledBacklogRisk?.ObservationCount);
+            Register("sampled_backlog_risk_numerically_valid", snapshot => snapshot.Result.IsSampledBacklogRiskNumericallyUsable ? 1.0 : 0.0);
         }
 
         public void Publish(RabbitMqAnalyticsResult result, DateTimeOffset evaluationTime)
