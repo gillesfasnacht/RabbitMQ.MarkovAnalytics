@@ -107,6 +107,7 @@ var grafana = builder.AddContainer("grafana", "grafana/grafana", "13.2.5")
     .WithBindMount(Path.Combine(grafanaConfigDirectory, "dashboard", "RabbitMq_10991_rev15.json"), "/etc/grafana/provisioning/dashboards/RabbitMq_10991_rev15.json", isReadOnly: true)
     .WithBindMount(Path.Combine(grafanaConfigDirectory, "dashboard", "rabbitmq-markov-analytics.json"), "/etc/grafana/provisioning/dashboards/rabbitmq-markov-analytics.json", isReadOnly: true)
     .WithBindMount(Path.Combine(grafanaConfigDirectory, "dashboard", "rabbitmq-markov-predictive.json"), "/etc/grafana/provisioning/dashboards/rabbitmq-markov-predictive.json", isReadOnly: true)
+    .WithBindMount(Path.Combine(grafanaConfigDirectory, "dashboard", "rabbitmq-markov-validation.json"), "/etc/grafana/provisioning/dashboards/rabbitmq-markov-validation.json", isReadOnly: true)
     .WithVolume($"{volumePrefix}grafana-data", "/var/lib/grafana/")
     .WithContainerRuntimeArgs("--user", "0") // <--- C'est cette ligne qui donne les droits root dans le conteneur en cas de erreur avec Gestionaire de conteneurs Windows.
     .WithHttpEndpoint(port: 3000, targetPort: 3000)

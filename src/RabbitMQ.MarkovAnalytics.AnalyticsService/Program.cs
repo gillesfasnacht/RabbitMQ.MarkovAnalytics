@@ -87,6 +87,7 @@ builder.Services.AddOpenTelemetry()
     .WithMetrics(metrics =>
     {
         metrics.AddMeter(AnalyticsMetrics.MeterName);
+        metrics.AddMeter(ValidationMetrics.MeterName);
     });
 
 // ========================================================
@@ -97,6 +98,7 @@ builder.Services.AddSingleton(_ => new PendingBacklogForecastRegistry(capacity: 
 builder.Services.AddSingleton<BacklogPredictionValidator>();
 builder.Services.AddSingleton<SampledBacklogPredictionValidator>();
 builder.Services.AddSingleton(_ => new BacklogValidationStatistics(calibrationBinCount: 10));
+builder.Services.AddSingleton<ValidationMetrics>();
 
 builder.Services.AddScoped<IBacklogHistoricalObservationProvider, RabbitMqHistoricalObservationProvider>();
 builder.Services.AddScoped(services => new PredictionValidationService(
@@ -114,5 +116,9 @@ builder.Services.AddHostedService<AnalyticsWorker>();
 builder.Services.AddHostedService<PredictionValidationWorker>();
 
 var host = builder.Build();
+
+// Initialize validation telemetry instruments.
+
+_ = host.Services.GetRequiredService<ValidationMetrics>();
 
 await host.RunAsync();

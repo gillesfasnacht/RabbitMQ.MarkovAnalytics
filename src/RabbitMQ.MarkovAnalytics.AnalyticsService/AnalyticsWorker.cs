@@ -45,6 +45,8 @@ namespace RabbitMQ.MarkovAnalytics.AnalyticsService
             {
                 await Task.Delay(_options.WarmupDuration, stoppingToken);
 
+                using var analysisTimer = new PeriodicTimer(_options.AnalysisInterval);
+
                 while (!stoppingToken.IsCancellationRequested)
                 {
                     try
@@ -73,7 +75,10 @@ namespace RabbitMQ.MarkovAnalytics.AnalyticsService
                         logger.LogError(exception, "Analytics prediction could not be calculated.");
                     }
 
-                    await Task.Delay(_options.AnalysisInterval, stoppingToken);
+                    if (!await analysisTimer.WaitForNextTickAsync(stoppingToken))
+                    {
+                        break;
+                    }
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
