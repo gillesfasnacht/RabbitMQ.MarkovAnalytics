@@ -4,9 +4,9 @@
 
 RabbitMQ.MarkovAnalytics explores how the behaviour of a message broker can be modelled mathematically. It combines a configurable RabbitMQ workload, real operational telemetry, and a deterministic analytical engine to study message latency, retries, backlog, and consumer capacity.
 
-The project moves from descriptive observability (what is happening) to predictive observability (what may happen under a given workload and configuration). A dedicated background service now calibrates the mathematical model from live Prometheus observations, calculates retry-aware predictions, and exports them as OpenTelemetry metrics for Grafana. The next milestone is statistical validation of the forecasts against observed RabbitMQ events.
+The project combines three complementary levels of observability: **descriptive** (what is happening), **predictive** (what may happen under a given workload), and **evaluative** (how well the forecasts agree with subsequent observations). A dedicated analytics service calibrates retry-aware Markov and queueing models from live Prometheus telemetry, predicts both continuous-time and sampled backlog risk, records eligible forecasts, and validates them against historical RabbitMQ observations.
 
-> **Current milestone:** Live telemetry → automatic calibration → mathematical prediction → Grafana visualization. This is a research and development laboratory, not an automatic scaling controller or a production capacity guarantee.
+> **Current milestone:** Live telemetry → automatic calibration → mathematical prediction → time-aligned forecast validation → statistical quality metrics → Grafana. The complete pipeline is implemented and has been exercised in the reference development environment. The next milestone is controlled, longer-running experimental evaluation under different workloads. This is an R&D laboratory, not an automatic scaling controller or a production capacity guarantee.
 
 ## Project status
 
@@ -18,16 +18,21 @@ The project moves from descriptive observability (what is happening) to predicti
 | Persistent metrics, traces and logs; Grafana dashboards | Implemented |
 | M/M/c queueing model and capacity planner | Implemented |
 | Stationary queue-length distribution | Implemented |
-| Finite-horizon backlog risk prediction | Implemented |
+| Finite-horizon continuous-time backlog risk prediction | Implemented |
+| Sampled backlog-risk prediction with numerical error bounds | Implemented |
 | Absorbing Markov chain for message lifecycles | Implemented |
 | Retry-aware load model and unified analytical façade | Implemented |
 | Full processing-attempt and sampled-outcome telemetry | Implemented |
 | Synchronized Prometheus observations and automatic calibration | Implemented |
-| Periodic analytics background service | Implemented |
-| Predictive OpenTelemetry gauges and Grafana dashboard | Implemented and validated in the reference development environment |
-| Analytical engine, observation, calibration and telemetry unit tests | Implemented |
-| Statistical validation of predictions against future observations | Planned |
-| Automated consumer scaling | Not implemented |
+| Periodic analytics worker with stable scheduling | Implemented and exercised |
+| Scrape-aligned, prospective forecast plans and pending forecast registry | Implemented |
+| Historical observation provider and exact-timestamp sampled forecast validation | Implemented and exercised |
+| Brier score, calibration statistics and cohort-separated validation | Implemented and exercised |
+| Predictive and validation OpenTelemetry metrics | Implemented and confirmed in Prometheus |
+| Three project-specific Grafana dashboards (93 panels) | Implemented and operational in the development environment |
+| Analytical, observation, calibration, validation and telemetry unit tests | Implemented |
+| Long-running statistical calibration experiments across workloads | Planned |
+| Risk-aware consumer planning and automated scaling | Not implemented |
 
 ## Architecture
 
@@ -66,20 +71,41 @@ flowchart LR
         M[Message lifecycle model]
         R[Retry-aware load model]
         MM["M/M/c queueing and capacity"]
-        B["Stationary distribution and backlog risk"]
+        B["Stationary distribution and continuous risk"]
+        S[Sampled backlog risk]
         M --> R --> MM --> B
+        MM --> S
     end
     subgraph AnalyticsService[AnalyticsService]
         OP[Prometheus observation provider]
         CAL[Model calibration]
         W[Analytics worker]
+        PLAN[Scrape-aligned forecast plan]
         MET[Predictive telemetry]
+        REG[(Pending forecast registry)]
+        HIST[Historical observation provider]
+        VW[Prediction validation worker]
+        VAL[Exact-timestamp sampled validator]
+        ST[Validation statistics]
+        VM[Validation telemetry]
         OP --> CAL --> W
+        OP --> PLAN
+        PLAN --> W
         W -->|Calibrated parameters| M
+        W -->|Observation schedule| S
         B -->|Analysis result| MET
+        S -->|Sampled prediction| MET
+        W -->|Register prospective forecast| REG
+        REG -->|Due forecast| VW
+        VW -->|Request observation window| HIST
+        HIST -->|Synchronized raw samples| VAL
+        VW -->|Stored forecast| VAL
+        VAL --> ST --> VM
     end
     PROM -->|Synchronized instant query| OP
+    PROM -->|Historical matrix queries| HIST
     MET -->|OTLP gauges| OTEL
+    VM -->|OTLP counters and gauges| OTEL
 ```
 
 Aspire orchestrates the .NET services and infrastructure containers. In the reference Windows development setup, containers run with WSL Containers (`wslc`) rather than Docker Desktop. The existing API service, web frontend and Redis cache remain available as part of the Aspire development template. The analytical engine remains an independent .NET library; `AnalyticsService` orchestrates its continuous execution without coupling the mathematical models to RabbitMQ or Prometheus.
@@ -129,15 +155,19 @@ RabbitMQ.MarkovAnalytics/
 │   │   ├── Queueing/
 │   │   ├── Markov/
 │   │   ├── Prediction/
-│   │   └── Analysis/
+│   │   ├── Analysis/
+│   │   └── Validation/
+│   │       └── Statistics/
 │   ├── RabbitMQ.MarkovAnalytics.Observability/
 │   │   ├── Prometheus/
 │   │   ├── Observations/
 │   │   ├── Calibration/
-│   │   └── Telemetry/
+│   │   ├── Telemetry/
+│   │   └── Validation/
 │   ├── RabbitMQ.MarkovAnalytics.AnalyticsService/
 │   │   ├── Configuration/
 │   │   ├── AnalyticsWorker.cs
+│   │   ├── PredictionValidationWorker.cs
 │   │   └── appsettings.json
 │   ├── RabbitMQ.MarkovAnalytics.ApiService/
 │   ├── RabbitMQ.MarkovAnalytics.Web/
@@ -154,12 +184,12 @@ RabbitMQ.MarkovAnalytics/
 | Contracts | Shared messages, experiment settings and lifecycle contracts |
 | Messaging | RabbitMQ topology declarations and initialization |
 | Statistics | Reproducible constant and exponential random sampling |
-| Engine | Pure C# analytical models, independent of RabbitMQ and observability infrastructure |
-| Observability | Prometheus query client, synchronized observation provider, model calibration and predictive gauges |
-| AnalyticsService | Aspire-hosted background worker that collects, calibrates, predicts, logs and publishes results |
+| Engine | Pure C# analytical models, sampled forecast plans, validation and statistical scoring, independent of broker and telemetry infrastructure |
+| Observability | Prometheus instant and matrix query client, synchronized live/historical observations, calibration, pending forecasts, validation orchestration and telemetry |
+| AnalyticsService | Aspire-hosted analytical and validation background workers; schedules predictions, records forecasts, evaluates outcomes and logs results |
 | ApiService / Web | Starting points for application-facing services and UI |
 | ServiceDefaults | Shared service discovery, health checks and OpenTelemetry configuration |
-| Tests | Automated verification of mathematical models, Prometheus observations, calibration and predictive telemetry |
+| Tests | Automated verification of mathematical models, Prometheus observations, calibration, forecast validation, statistics and both telemetry meters |
 
 ## Mathematical engine
 
@@ -244,6 +274,28 @@ where `Q(u) = max(N(u) - c, 0)`. This is a threshold-*hitting* probability, not 
 
 The implementation supports numerical tolerance, a computation budget and cancellation.
 
+### Sampled backlog risk
+
+The continuous-time hitting probability cannot be verified directly from infrequent queue scrapes: a threshold may be crossed and then cleared between two observations. To make the predicted event comparable with the observed event, the engine also implements `MmcSampledBacklogRiskModel`.
+
+Let $t_s$ be the actual scrape timestamp of the initial state, and $t_1,\ldots,t_k$ the planned future observation times within the forecast horizon. The sampled risk is
+
+$$
+P\!\left(\max_{1\le i\le k} Q(t_i)\ge q\mid N(t_s)=N_0\right).
+$$
+
+The distribution propagates between observation times using uniformization of the birth–death process. Probability mass that reaches the threshold is counted as a hit only at a planned observation; the threshold is not absorbing between scrapes. The implementation uses a finite state space with an overflow state and reports both Poisson and state-truncation error bounds, as well as a bounded upper estimate of the probability.
+
+The live model accepts a sampled result only when its combined numerical truncation-error bound is at most $10^{-6}$. This is a numerical approximation control, **not** a statistical confidence interval or a guarantee of prediction accuracy. An initially reached threshold does not automatically imply a future sampled hit.
+
+| Probability | Event described |
+| --- | --- |
+| Continuous backlog risk | The threshold is reached at any instant in the continuous model horizon |
+| Stationary backlog probability | The waiting queue is at or above the threshold at an observation in the stable stationary distribution |
+| Sampled backlog risk | The threshold is reached at one or more specifically planned future observation times |
+
+These are different events. In particular, a high continuous hitting probability can coexist with a much smaller sampled risk when scrapes are infrequent. Only the event-matched sampled probability is scored by the operational validator.
+
 ### Unified analysis API
 
 `RabbitMqAnalyticsModel` combines the lifecycle, retry-aware workload, M/M/c queueing, capacity planning and backlog prediction results through a single call.
@@ -280,7 +332,7 @@ For these illustrative inputs, the expected effective rate is about 183.67 attem
 
 ## Continuous predictive analytics
 
-The predictive service runs as the Aspire resource `analytics-service`. AppHost supplies the Prometheus endpoint via `Analytics__PrometheusBaseUrl` and waits for Prometheus, the producer, consumer and OpenTelemetry Collector. The worker waits for the configured warmup period before producing its first prediction.
+The predictive service runs as the Aspire resource `analytics-service`. AppHost supplies the Prometheus endpoint via `Analytics__PrometheusBaseUrl` and waits for Prometheus, the producer, consumer and OpenTelemetry Collector. The analytics worker waits for the configured warmup period before producing its first prediction. A `PeriodicTimer` then schedules analysis at the configured cadence without adding each calculation's duration to the next regular interval; this reduces cumulative scheduling drift, but does not phase-lock the worker to Prometheus.
 
 ```mermaid
 flowchart TD
@@ -289,15 +341,16 @@ flowchart TD
     Check -->|Yes| Cal[Calibrate rates, probabilities and initial queue state]
     Cal --> Model[Run retry-aware Markov and queueing models]
     Model --> Pub[Publish prediction snapshot and structured logs]
+    Pub --> Reg[Register eligible forecast for validation]
     Check -->|No| Invalid[Mark prediction unavailable]
-    Pub --> Delay[Wait for analysis interval]
-    Invalid --> Delay
-    Delay --> Collect
+    Reg --> Tick[Wait for next PeriodicTimer tick]
+    Invalid --> Tick
+    Tick --> Collect
 ```
 
 ### Observation and automatic calibration
 
-`PrometheusQueryClient` calls the Prometheus instant-query API (`/api/v1/query`) at an explicit UTC evaluation time. `RabbitMqObservationQueries` combines ten labeled measurements into one PromQL vector, so the provider evaluates them at a consistent query time rather than making separate requests. Underlying scrape and export timestamps may still differ.
+`PrometheusQueryClient` calls the Prometheus instant-query API (`/api/v1/query`) at an explicit UTC evaluation time. `RabbitMqObservationQueries` combines fourteen labeled measurements into one PromQL vector (ten workload/broker measurements and four actual scrape timestamps), so the provider evaluates them at a consistent query time rather than making separate requests. `RabbitMqObservationProvider` also checks that the ready-message, unacknowledged-message, consumer-count and broker-health timestamps are equal and not in the future. Application metrics still have their own export timestamps and trailing measurement windows.
 
 | Observation | Calibration purpose |
 | --- | --- |
@@ -307,6 +360,7 @@ flowchart TD
 | Ready and unacknowledged messages | Initial number of messages in the modeled system |
 | Registered consumers | Number of parallel servers in the model |
 | RabbitMQ detailed scrape health | Reject observations when the broker target is unavailable |
+| Four raw scrape timestamps | Verify the broker-state snapshot is synchronized and anchor the sampled forecast schedule |
 
 The application rates and sampled outcomes use a trailing **five-minute measurement window**. The broker gauges describe the latest samples available at the same evaluation time.
 
@@ -322,7 +376,7 @@ $$
 
 The observation provider rejects missing, duplicate or invalid measurements and an unavailable broker target. Calibration also requires consumers, sufficient sampled outcomes and completed attempts, a positive mean attempt duration, and agreement between sampled and completed-attempt rates within a configured tolerance. These checks reduce obviously inconsistent inputs; they do not prove that the M/M/c assumptions hold.
 
-The calibrated inputs are passed to `RabbitMqAnalyticsModel` to obtain effective load, capacity, lifecycle probabilities, stationary metrics (when stable), finite-horizon backlog risk and consumer recommendations.
+The calibrated inputs are passed to `RabbitMqAnalyticsModel` to obtain effective load, capacity, lifecycle probabilities, stationary metrics (when stable), continuous and sampled finite-horizon backlog risks, and consumer recommendations.
 
 ### Analytics service configuration
 
@@ -333,8 +387,9 @@ Settings are located in [AnalyticsService/appsettings.json](src/RabbitMQ.MarkovA
 | `PrometheusBaseUrl` | `http://localhost:9090/` | Prometheus endpoint; overridden by AppHost |
 | `RequestTimeout` | 10 s | HTTP client timeout |
 | `WarmupDuration` | 5 min | Initial time for telemetry collection |
-| `AnalysisInterval` | 30 s | Delay between completed analysis iterations |
+| `AnalysisInterval` | 30 s | Periodic analysis cadence |
 | `PredictionHorizon` | 30 s | Future interval for threshold-hitting risk |
+| `SampledObservationInterval` | 5 s | Expected RabbitMQ scrape interval for sampled forecasts; must match the detailed Prometheus scrape job |
 | `QueueThreshold` | 20 | Waiting-message threshold used by the model |
 | `MaxRetries` | 3 | Maximum application retries; must match the consumer configuration |
 | `TargetUtilization` | 0.80 | Target utilization used for consumer recommendations |
@@ -349,6 +404,16 @@ The five-minute PromQL measurement window is currently defined in `RabbitMqObser
 `AnalyticsMetrics` exposes the latest immutable prediction snapshot through observable gauges from the meter `RabbitMQ.MarkovAnalytics.AnalyticsService`. The OpenTelemetry Collector exports the metrics to Prometheus. When collection, calibration or prediction fails in the handled failure paths, the worker marks the prediction unavailable instead of publishing zero-valued predictions. Stationary metrics are not emitted for unstable models.
 
 The predictive dashboard additionally checks the worker's validity flag and evaluation age (120 seconds by default). For the reference single-worker architecture, it selects the most recently reporting instance and does not sum independent predictions. A stale prediction or a warmup period is represented as unavailable; it must not be interpreted as zero risk.
+
+### Scrape-aligned forecast planning
+
+`SampledForecastPlan` uses the real broker-state timestamp, the evaluation timestamp, the configured forecast horizon and the expected scrape interval. The forecast keeps only planned future observations after the evaluation time and propagates the model from the original broker-state timestamp, accounting for the age of the state.
+
+With a 30-second prediction horizon and 5-second scrape interval, a typical forecast contains six observation timestamps. They are anchored to the last actual scrape, not simply to the analytics worker's start time.
+
+A sampled forecast is eligible for registration only when the plan exists, the sampled model result is numerically usable and its publication timestamp precedes the first expected observation. A missing, stale or late sampled forecast must not be silently replaced by the continuous probability for scoring. The continuous forecast may remain available separately for diagnostic purposes.
+
+`BacklogForecast` can carry the immutable `SampledBacklogForecast`, including the prediction, plan, publication timestamp and expected observations. The worker records eligible forecasts in a bounded in-memory registry before the validation worker evaluates them.
 
 ### Example from a live laboratory run
 
@@ -372,6 +437,92 @@ The following values come from one observed calibrated prediction in the develop
 | Minimum / recommended / current consumers | 5 / 6 / 6 |
 
 The transient risk describes the probability of reaching the threshold at least once over the prediction horizon. The stationary probability describes the probability of being at or beyond the threshold at a stationary observation. These are different events: a stable system with a low stationary tail probability can still have considerable short-term threshold-hitting risk. Recommendations currently target utilization, not a specified maximum backlog-risk probability.
+
+## Forecast validation and statistical assessment
+
+The operational validation pipeline compares the stored sampled probability with an outcome defined by the **same forecast horizon, waiting-message threshold and planned observation timestamps**. It does not infer a continuous threshold crossing from discrete samples.
+
+```mermaid
+flowchart TD
+    F[Registered forecast] --> Due{Horizon and ingestion grace elapsed?}
+    Due -->|No| Wait[Keep pending]
+    Due -->|Yes| P{Sampled forecast available?}
+    P -->|No| X[Excluded]
+    P -->|Yes| H[Query raw historical Prometheus samples]
+    H --> V{Exact schedule, full coverage, unchanged consumers?}
+    V -->|No| X
+    V -->|Yes| Y{Waiting queue reached threshold?}
+    Y -->|Yes| Hit["ObservedHit: y = 1"]
+    Y -->|No| NoHit["NoHitObserved: y = 0"]
+    Hit --> Stats[Record probability, outcome and squared error]
+    NoHit --> Stats
+    X --> Status[Record exclusion status]
+    Stats --> Telemetry[Validation metrics]
+    Status --> Telemetry
+```
+
+### Historical observations and scoring eligibility
+
+- `PendingBacklogForecastRegistry` holds up to **256** outstanding forecasts in the current service configuration. The registry is in memory; pending forecasts are not recovered after a process restart.
+- `PredictionValidationWorker` checks for due forecasts approximately every **10 seconds**. The registry waits for the forecast horizon plus a **10-second ingestion grace period**. The validation service processes up to **32** due forecasts per batch; transient historical collection errors can be retried until the configured five-minute validation delay expires.
+- `RabbitMqHistoricalObservationProvider` reads raw timestamped matrix samples from Prometheus for the ready and unacknowledged counts, consumer count and broker scrape health. It combines only measurements with the same actual scrape timestamp. Failed or missing scrapes do not become zero-valued observations.
+- `SampledBacklogPredictionValidator` requires an exact match to the expected future timestamps, complete observation coverage and an unchanged observed consumer count. No interpolation or nearest-timestamp substitution is used. Even an observed hit is excluded when the observation schedule is incomplete, avoiding asymmetric treatment of missing data.
+- The observed waiting queue uses the same model definition, $Q=\max(\mathrm{ready}+\mathrm{unacked}-c,0)$, at each matched timestamp. The result is `ObservedHit` if any matched observation has $Q\ge q$; otherwise it is `NoHitObserved`.
+
+| Validation status | Interpretation |
+| --- | --- |
+| `Pending` | Forecast horizon is not yet complete; not a terminal result |
+| `ObservedHit` | Threshold reached at a planned observation (scorable, outcome 1) |
+| `NoHitObserved` | Threshold not reached at any planned observation (scorable, outcome 0) |
+| `InsufficientCoverage` | One or more planned observations are missing |
+| `ObservationScheduleMismatch` | Unexpected scrape timestamps |
+| `ConsumerCountChanged` | Observed consumer count differs from the forecast |
+| `InvalidObservations` | Inconsistent or invalid observations |
+| `ObservationUnavailable` | Historical collection remained unavailable after retries |
+| `SampledForecastUnavailable` | No valid prospective sampled forecast was attached |
+| `AlreadyReachedAtStart` | Legacy validator exclusion; not used by the sampled validator |
+
+The legacy validator is retained for compatibility and diagnostic use. Production of scores in the laboratory's default AnalyticsService configuration uses the sampled validator; there is no continuous-risk fallback.
+
+### Brier score and calibration
+
+`BacklogValidationStatistics` stores results independently by cohort (queue threshold, horizon and validation mode). Only scorable forecasts contribute to the statistical quality indicators. Let $p_i$ be a sampled forecast probability and $y_i\in\{0,1\}$ the corresponding observed event.
+
+$$
+\mathrm{BS}=\frac{1}{n}\sum_{i=1}^{n}(p_i-y_i)^2,\quad
+\bar p=\frac{1}{n}\sum_{i=1}^{n}p_i,\quad
+\bar y=\frac{1}{n}\sum_{i=1}^{n}y_i
+$$
+
+The Brier score is an average squared probability error between 0 and 1; lower is better for comparable forecasts. The calibration bias is $\bar p-\bar y$: a positive value indicates overprediction in the evaluated sample, and a negative value indicates underprediction.
+
+The current implementation uses **ten equal-width calibration bins**. For nonempty bin $b$, $n_b$ is its scorable sample count, $\bar p_b$ its mean prediction and $\bar y_b$ its hit frequency. The expected calibration error (ECE) is
+
+$$
+\mathrm{ECE}=\sum_{b:n_b>0}\frac{n_b}{n}\left|\bar p_b-\bar y_b\right|.
+$$
+
+The validation dashboard includes a never-hit reference forecast whose Brier score is simply the observed hit frequency on the same sample. A low Brier score alone does not demonstrate useful predictions, especially for rare events or small samples. Excluded forecasts are reported separately; missing scores are unavailable, not zero.
+
+### Example from a validation run
+
+One observed Grafana snapshot during development, with a threshold of 20, horizon of 30 seconds and six consumers, contained:
+
+| Metric | Recorded value |
+| --- | ---: |
+| Completed / scorable forecasts | 15 / 15 |
+| Excluded forecasts | 0 |
+| Pending forecasts | 2 |
+| Observed hits | 0 |
+| Expected hits (sum of forecast probabilities) | 0.231 |
+| Mean predicted probability | 1.54% |
+| Observed hit frequency | 0.00% |
+| Brier score (C# gauge / PromQL recomputation) | 0.000244 / 0.000244 |
+| Calibration bias | +1.54 percentage points |
+| Expected calibration error | 1.54% |
+| Brier reconciliation error (display precision) | 0.00000000 |
+
+This live snapshot confirms that the validation results were fully covered and the exported score agreed with the independent PromQL recomputation to the displayed precision. It does not establish that the model is calibrated: zero hits in 15 forecasts with a low predicted probability is compatible with ordinary sampling variation.
 
 ## Getting started
 
@@ -432,7 +583,7 @@ Alternatively, select the AppHost startup project in Visual Studio and press F5.
 
 Alternatively, run `aspire run` from the repository root using the committed `aspire.config.json`, which points to `src/RabbitMQ.MarkovAnalytics.AppHost/RabbitMQ.MarkovAnalytics.AppHost.csproj`.
 
-Allow the analytics worker's five-minute warmup to finish and sufficient telemetry samples to accumulate before expecting valid predictive metrics.
+Allow the analytics worker's five-minute warmup to finish and sufficient telemetry samples to accumulate before expecting valid predictive metrics. Validation counts appear after the first forecast horizon and ingestion grace period have elapsed; score gauges appear only once at least one forecast is scorable.
 
 ### Default workload
 
@@ -455,7 +606,7 @@ To investigate other retry scenarios, edit the `Experiment.Consumer` section of 
 
 ## Observability and monitoring
 
-The producer, consumer and analytics service publish application and predictive metrics through `System.Diagnostics.Metrics` and OpenTelemetry. The Collector forwards application telemetry to Aspire, Prometheus, Tempo and Loki. Prometheus also scrapes RabbitMQ directly, including queue-level metrics via `/metrics/detailed`; the Collector separately scrapes global broker metrics. Filter queries by the intended scrape job to avoid mixing those paths.
+The producer, consumer and analytics service publish application, predictive and forecast-validation metrics through `System.Diagnostics.Metrics` and OpenTelemetry. The Collector forwards application telemetry to Aspire, Prometheus, Tempo and Loki. Prometheus also scrapes RabbitMQ directly, including queue-level metrics via `/metrics/detailed`; the Collector separately scrapes global broker metrics. Filter queries by the intended scrape job to avoid mixing those paths.
 
 ### Local services
 
@@ -480,9 +631,10 @@ Grafana data sources and dashboards are provisioned from `src/RabbitMQ.MarkovAna
 - **RabbitMQ Overview** — community dashboard [10991](https://grafana.com/grafana/dashboards/10991-rabbitmq-overview/), broker health and operational metrics.
 - **RabbitMQ — Markov Analytics Lab** — [30-panel descriptive dashboard](src/RabbitMQ.MarkovAnalytics.AppHost/config/grafana/dashboard/rabbitmq-markov-analytics.json): throughput, queues, active consumers, processing/arrival durations, end-to-end latency and reference queueing indicators.
 - **RabbitMQ — Markov Predictive Lab** — [36-panel predictive dashboard](src/RabbitMQ.MarkovAnalytics.AppHost/config/grafana/dashboard/rabbitmq-markov-predictive.json): automatically calibrated model results, including prediction validity and age, workload and capacity, transient and stationary backlog probabilities, latency and consumer recommendations.
+- **RabbitMQ — Markov Model Validation** — [27-panel validation dashboard](src/RabbitMQ.MarkovAnalytics.AppHost/config/grafana/dashboard/rabbitmq-markov-validation.json): validation coverage and status, Brier score, predicted versus observed frequencies, rolling performance, score reconciliation and calibration-bin comparisons.
 - **OpenTelemetry Collector**, **ASP.NET Core**, **ASP.NET Core Endpoint**, and **ASP.NET Core Logs** dashboards.
 
-The three RabbitMQ dashboards are complementary: broker health, observed behavior and future-risk estimates. Both project-specific dashboards use Grafana's native V2 resource format and are mounted by AppHost at startup.
+The three project-specific dashboards contain **93 panels** and are complementary: descriptive monitoring, predictive analytics and statistical forecast validation. The community RabbitMQ Overview dashboard adds broker-level health monitoring. All three project-specific dashboards use Grafana's native V2 resource format and are individually mounted by AppHost at startup.
 
 The predictive dashboard contains four sections:
 
@@ -492,11 +644,23 @@ The predictive dashboard contains four sections:
 | Capacity and workload | 11 | Arrival and service rates, capacity headroom, consumer planning and trends |
 | Backlog and latency | 11 | Threshold and horizon, modeled stationary metrics, backlog and latency comparisons |
 | Message lifecycle | 8 | Final outcomes, sampled retry and failure probabilities, retry exhaustion and expected attempts |
-| **Total** | **36** | **27 predictive metrics** |
+| **Total** | **36** | **27 original predictive metrics; sampled-risk diagnostics are also available directly in Prometheus** |
 
 The predictive dashboard refreshes every 10 seconds, with a configurable prediction freshness limit (default 120 seconds). Red, orange and green thresholds are visualization guides, not alerting rules or operational guarantees. Its recommendation panels report the model's consumer count; they do not change the running consumer configuration.
 
 The descriptive dashboard retains manually chosen reference parameters and Little's law comparisons, which assume a suitable workload regime. Application metrics are currently global to the running workload, not isolated per experiment or queue; run one experiment at a time.
+
+The validation dashboard has four sections:
+
+| Section | Panels | Focus |
+| --- | ---: | --- |
+| Validation overview | 6 | Reporting, completed/scorable/excluded forecasts, scorable fraction, pending registry |
+| Statistical performance — current session | 12 | Observed and expected hits, Brier score and independent recomputation, probability and calibration trends |
+| Validation activity and rolling performance | 6 | Cumulative counts, terminal status distribution, rolling Brier score and event frequencies |
+| Calibration by probability bin — current session | 3 | Sample counts, predicted versus observed probability and absolute error by nonempty bin |
+| **Total** | **27** | **37 PromQL queries, 17 validation metric families** |
+
+Its variables select validation mode (`sampled` by default), queue threshold (20), prediction horizon (30 s), rolling window (15 min) and telemetry freshness (120 s). All metrics are filtered to the selected cohort and the most recently reporting instance; the pending-forecast gauge is instance-wide. The telemetry freshness check measures recent Prometheus samples, not necessarily fresh validation progress. Session statistics reset with the analytics-service process; rolling charts use `increase()` and can show extrapolated fractional counts. No alert or autoscaling action is performed.
 
 ### Essential PromQL queries
 
@@ -613,9 +777,66 @@ markov_analytics_recommended_consumer_count{job="analytics-service"}
 
 The above raw queries are useful for diagnosis; Prometheus can retain earlier gauge samples after a prediction becomes invalid. The provisioned predictive dashboard adds validity, freshness and (for stationary metrics) stability filters.
 
+**Sampled backlog risk (percent) and numerical usability**
+
+```promql
+100 * markov_analytics_sampled_backlog_risk{job="analytics-service"}
+```
+
+```promql
+markov_analytics_sampled_backlog_risk_numerically_valid{job="analytics-service"}
+```
+
+**Discover all forecast-validation metrics**
+
+```promql
+{__name__=~"markov_validation_.*",job="analytics-service"}
+```
+
+**Brier score (sampled cohort)**
+
+```promql
+markov_validation_brier_score{
+  job="analytics-service",validation_mode="sampled",
+  queue_threshold="20",horizon_seconds="30"
+}
+```
+
+**Independent Brier score recomputation from raw counters**
+
+```promql
+markov_validation_squared_error_sum_total{
+  job="analytics-service",validation_mode="sampled",
+  queue_threshold="20",horizon_seconds="30"
+}
+/
+(
+  markov_validation_scorable_total{
+    job="analytics-service",validation_mode="sampled",
+    queue_threshold="20",horizon_seconds="30"
+  } > 0
+)
+```
+
+The division filters out zero denominators. Compare the two Brier expressions at the same evaluation time and for the same instance and cohort. Observable instruments are collected separately; a new validation between collections can cause a temporary discrepancy.
+
+**Validation coverage and status**
+
+```promql
+100 * markov_validation_scorable_fraction{
+  job="analytics-service",validation_mode="sampled"
+}
+```
+
+```promql
+markov_validation_status_total{
+  job="analytics-service",validation_mode="sampled"
+}
+```
+
 ### Predictive metric reference
 
-All 27 metric names below have the Prometheus prefix `markov_analytics_`. Probabilities and utilization are ratios rather than percentages. Timestamps are Unix seconds; durations explicitly suffixed with `_milliseconds` are already in milliseconds.
+All 32 metric names below have the Prometheus prefix `markov_analytics_`. Probabilities and utilization are ratios rather than percentages. Timestamps are Unix seconds; durations explicitly suffixed with `_milliseconds` are already in milliseconds.
 
 | Metric suffix | Meaning / unit |
 | --- | --- |
@@ -638,7 +859,7 @@ All 27 metric names below have the Prometheus prefix `markov_analytics_`. Probab
 | `stationary_backlog_probability` | Stationary tail probability (stable model only) |
 | `queue_threshold` | Configured waiting-message threshold |
 | `prediction_horizon_seconds` | Configured prediction interval in seconds |
-| `initial_system_messages` | Ready + unacknowledged messages at evaluation |
+| `initial_system_messages` | Ready + unacknowledged messages in the synchronized broker snapshot |
 | `mean_queue_length` | Stationary expected waiting messages |
 | `mean_waiting_time_milliseconds` | Stationary mean waiting time (ms) |
 | `mean_system_time_milliseconds` | Stationary mean time per attempt in the system (ms) |
@@ -646,6 +867,39 @@ All 27 metric names below have the Prometheus prefix `markov_analytics_`. Probab
 | `minimum_consumer_count` | Minimum consumer count for strict modeled stability |
 | `recommended_consumer_count` | Consumer count for the configured utilization target |
 | `additional_consumer_count` | Additional consumers required by the recommendation |
+| `sampled_backlog_risk` | Threshold-hitting probability at the planned future observations |
+| `sampled_backlog_risk_upper_bound` | Sampled probability plus bounded numerical truncation error (capped at 1) |
+| `sampled_backlog_truncation_error_bound` | Combined Poisson and state-truncation error bound |
+| `sampled_backlog_observation_count` | Number of planned observation times |
+| `sampled_backlog_risk_numerically_valid` | Numerically usable sampled prediction (0 or 1) |
+
+### Validation metric reference
+
+`ValidationMetrics` exposes the statistics through the meter `RabbitMQ.MarkovAnalytics.Validation` and the Prometheus prefix `markov_validation_`. It uses observable counters for cumulative quantities and observable gauges for current scores and registry size. It reads the existing statistics rather than counting a result again on each telemetry collection.
+
+All cohort metrics include the labels `queue_threshold`, `horizon_seconds` and `validation_mode` (plus resource labels such as job and instance). Status counters also include `status`; calibration-bin counters include `bin_index`, `bin_lower` and `bin_upper`. The instance-wide pending gauge has no cohort labels.
+
+| Metric suffix | Type | Meaning / unit |
+| --- | --- | --- |
+| `completed_total` | Counter | Terminal forecast validations |
+| `scorable_total` | Counter | Completed forecasts eligible for scoring |
+| `excluded_total` | Counter | Completed forecasts not eligible for scoring |
+| `observed_hits_total` | Counter | Scored forecasts with an observed crossing at a planned time |
+| `predicted_probability_sum_total` | Counter | Sum of scored predicted probabilities (expected hits) |
+| `squared_error_sum_total` | Counter | Sum of squared prediction errors |
+| `status_total` | Counter | Cumulative validations by terminal status |
+| `brier_score` | Gauge | Mean squared prediction probability error |
+| `mean_predicted_probability` | Gauge | Mean scored forecast probability (ratio) |
+| `observed_hit_frequency` | Gauge | Observed hits / scorable forecasts (ratio) |
+| `calibration_bias` | Gauge | Mean predicted probability minus observed frequency (signed ratio) |
+| `expected_calibration_error` | Gauge | Bin-weighted absolute calibration error (ratio) |
+| `scorable_fraction` | Gauge | Scorable / completed validations (ratio) |
+| `calibration_bin_count_total` | Counter | Scored predictions per calibration bin |
+| `calibration_bin_predicted_probability_sum_total` | Counter | Sum of predicted probabilities per bin |
+| `calibration_bin_observed_hits_total` | Counter | Observed hits per bin |
+| `pending_forecasts` | Gauge | Outstanding forecasts in the registry, across all cohorts |
+
+Counters are cumulative for the lifetime of the analytics-service process; statistics and the pending registry are not persisted by the application. Prometheus stores time-series history according to its retention configuration. Undefined scores are not emitted as zero, and bins with no scored forecasts must be omitted when computing bin means or frequencies.
 
 ### Persistent storage and diagnostics
 
@@ -689,16 +943,20 @@ The solution uses xUnit v3 and Microsoft.Testing.Platform, configured in `global
 | --- | --- |
 | Queueing model and capacity | Stability, Erlang C, waiting metrics, sizing |
 | Stationary distribution | Probability normalization, geometric tails, edge cases |
-| Backlog prediction | Finite-horizon probabilities, absorbing threshold, error control |
+| Backlog prediction | Continuous and sampled finite-horizon probabilities, absorbing thresholds at the appropriate times, truncation-error control |
 | Message lifecycle | Success, failure, bounded retries, probability conservation |
 | Retry-aware load | Workload amplification, saturation, capacity headroom |
 | Unified analysis | Consistent model inputs, unstable systems, cancellation and computation budget |
-| Prometheus query client | Instant-query handling, response parsing and error cases |
-| Observation provider | Synchronized measurements, metric validation, broker availability |
+| Prometheus query client | Instant and matrix queries, response parsing and error cases |
+| Observation provider | Synchronized live measurements and real historical scrape timestamps, metric validation, broker availability |
 | Automatic calibration | Sample sufficiency, rate consistency, probability and service-rate estimation |
 | Predictive telemetry | Snapshot publication, validity, unavailable and stationary metric behavior |
+| Forecast plans and registry | Scrape alignment, publication deadlines, registration and completion lifecycle |
+| Historical validation | Exact timestamps, complete coverage, consumer-count changes, exclusion handling and sampled scoring |
+| Validation statistics | Brier score, calibration bins, bias and cohort separation |
+| Validation telemetry | MeterListener checks for counters, gauges, undefined scores, statuses, calibration bins and pending counts |
 
-These tests verify the mathematical implementations and the observation-to-prediction pipeline. They are not a substitute for broker integration tests, throughput benchmarks or statistical validation against live observations.
+These tests verify the implementations and the observation-to-validation pipeline. Live development runs also verified metric export, dashboard rendering and score reconciliation. Neither unit tests nor short live runs substitute for broker integration tests, throughput benchmarks or sufficiently large statistical calibration experiments.
 
 ## Model assumptions and limitations
 
@@ -708,9 +966,23 @@ These tests verify the mathematical implementations and the observation-to-predi
 - Stationary statistics are unavailable at or above saturation. Finite-horizon predictions still describe the assumed model, not a guaranteed future broker state.
 - The lifecycle model's dead-letter probability represents a terminal application outcome; actual broker routing and persistence must be observed separately.
 - Live calibration estimates average parameters over five minutes, not instantaneous service capacity. Changes in traffic, correlated outcomes and measurement/export delays can reduce predictive accuracy. The observed queue state includes unacknowledged messages, which may not map exactly to servers actively processing work.
-- The current dashboards expose model-derived predictions, not empirically calibrated confidence intervals or validation scores. A high estimated backlog risk is not by itself evidence that a specific real-world threshold crossing will occur.
+- The sampled validator scores a backlog proxy at exact scraped timestamps; it cannot detect crossings between scrapes or prove that continuous-time risk forecasts are calibrated. Clock/scrape changes, incomplete data and consumer changes can exclude forecasts, potentially creating selection bias. The numerical truncation bound is not a statistical confidence bound.
+- Validation statistics are session-local and cohort-separated. The observed counts may be small, and adjacent forecast windows and queue states can be dependent. Short runs, rare events and aggregate calibration-bin statistics are not sufficient evidence of long-term reliability. No empirically calibrated confidence intervals are exported.
 - Consumer recommendations target utilization, not a maximum acceptable finite-horizon backlog risk, and are advisory only.
 - This project is a local development and experimentation environment, not a production-hardened or automatically scaling RabbitMQ deployment. Secure endpoints, credentials, data retention and queue design before any production use.
+
+## Experimental evaluation plan
+
+The next stage is to assess the model against controlled workloads rather than add more mathematical metrics immediately. In all initial scenarios, retain six consumers, the current exponential workload settings, the same retry/failure probabilities, a backlog threshold of 20 and a 30-second horizon. Change only `Experiment.Producer.MessagesPerSecond` in the producer's configuration.
+
+| Proposed scenario | Producer target | Purpose |
+| --- | ---: | --- |
+| A — moderate load | 140 msg/s | Observe low-utilization and rare-event behaviour |
+| B — nominal reference | 180 msg/s | Establish a baseline using the committed settings |
+| C — elevated load | 200 msg/s | Assess calibration as utilization and backlog risk increase |
+| D — near saturation | 215 msg/s | Investigate higher risk, subject to measured capacity and queue growth |
+
+These rates are proposed experimental inputs, not measured safe-throughput thresholds. Begin with the nominal reference for approximately one hour after warmup (around 120 forecast windows at the default cadence); extend and repeat campaigns to obtain enough scored forecasts and observed events. Keep runs identifiable by configuration, start/end timestamps and process instance. Preserve telemetry, change one factor at a time, and monitor queue growth, capacity, scorable fraction, exclusions, expected versus observed hits and Brier score. Stop or reduce the load if the queue grows persistently or the environment becomes unstable.
 
 ## Roadmap
 
@@ -725,8 +997,13 @@ These tests verify the mathematical implementations and the observation-to-predi
 - [x] Execute analytical predictions periodically in an Aspire service.
 - [x] Export predicted utilization, latency, backlog risk and recommended consumer counts as OpenTelemetry metrics.
 - [x] Provision predictive Grafana dashboards with validity and freshness checks.
-- [ ] Implement a prediction-validation module that records forecasts and compares them with subsequently observed threshold-hitting events. Use a sufficiently fine observation cadence and distinguish missing observations from no threshold crossing.
-- [ ] Evaluate probability calibration and Brier score over many comparable forecast windows, accounting for overlapping observations and sampling limitations.
+- [x] Implement sampled backlog risk on explicitly scheduled observation times with numerical truncation-error bounds.
+- [x] Synchronize broker scrape timestamps and stabilize analysis scheduling with `PeriodicTimer`.
+- [x] Register prospective forecasts and retrieve raw historical observations for exact-timestamp sampled validation.
+- [x] Compute Brier score, calibration bias, ECE and bin statistics for separate cohorts; exclude incomplete or unavailable forecasts.
+- [x] Export 17 validation metric families through OpenTelemetry and provision the 27-panel Model Validation dashboard.
+- [ ] Run controlled, longer-duration experiments over different workloads, seeds, consumer counts and processing distributions.
+- [ ] Evaluate probability calibration and Brier score over many comparable forecast windows, accounting for event rarity, dependence, overlapping observations and sampling limitations.
 - [ ] Compare alternative workload, feedback and service-time models; evaluate uncertainty and predictive accuracy.
 - [ ] Explore risk-aware consumer planning and controlled scaling experiments after validation.
 
