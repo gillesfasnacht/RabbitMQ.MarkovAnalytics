@@ -9,6 +9,9 @@
         InsufficientCoverage,
         ConsumerCountChanged,
         InvalidObservations,
-        ObservationUnavailable
+        ObservationUnavailable,
+
+        SampledForecastUnavailable,
+        ObservationScheduleMismatch
     }
 }

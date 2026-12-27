@@ -142,13 +142,57 @@ namespace RabbitMQ.MarkovAnalytics.AnalyticsService
             }
 
             // ====================================================
-            // 4. Build the nominal observation schedule.
+            // 4. Build the synchronized observation schedule.
             // ====================================================
+
+            SampledForecastPlan? sampledPlan = null;
+
+            if (observation.ScrapeTimestamp is { } stateTimestamp)
+            {
+                sampledPlan = SampledForecastPlan.Create(
+                    stateTimestamp: stateTimestamp,
+                    evaluationTime: observation.EvaluationTime,
+                    forecastHorizon: parameters.PredictionHorizon,
+                    observationInterval: _options.SampledObservationInterval);
+            }
 
             parameters = parameters with
             {
-                SampledObservationOffsets = SampledObservationSchedule.CreateRegularOffsets(parameters.PredictionHorizon, _options.SampledObservationInterval)
+                SampledPlan = sampledPlan,
+                SampledObservationOffsets = Array.Empty<TimeSpan>()
             };
+
+            if (sampledPlan is not null)
+            {
+                logger.LogInformation(
+                    """
+                    === SAMPLED FORECAST PLAN ===
+                    State timestamp: {StateTimestamp:O}
+                    Evaluation time: {EvaluationTime:O}
+                    Forecast end time: {EndTime:O}
+                    State age: {StateAgeMs:F3} ms
+                    Forecast horizon: {ForecastHorizon}
+                    Propagation horizon: {PropagationHorizon}
+                    First observation: {FirstObservation:O}
+                    Last observation: {LastObservation:O}
+                    Time until first observation: {FirstObservationDelayMs:F3} ms
+                    Observation count: {ObservationCount}
+                    """,
+                    sampledPlan.StateTimestamp,
+                    sampledPlan.EvaluationTime,
+                    sampledPlan.EndTime,
+                    sampledPlan.StateAge.TotalMilliseconds,
+                    sampledPlan.ForecastHorizon,
+                    sampledPlan.PropagationHorizon,
+                    sampledPlan.FirstObservationTime,
+                    sampledPlan.LastObservationTime,
+                    sampledPlan.TimeUntilFirstObservation.TotalMilliseconds,
+                    sampledPlan.ObservationCount);
+            }
+            else if (parameters.PredictionHorizon > TimeSpan.Zero)
+            {
+                logger.LogWarning("No valid synchronized observation schedule is available.");
+            }
 
             // ====================================================
             // 5. Run the analytical engine.
@@ -160,16 +204,52 @@ namespace RabbitMQ.MarkovAnalytics.AnalyticsService
             // 6. Publish predictive OpenTelemetry metrics.
             // ====================================================
 
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var publicationTime = DateTimeOffset.UtcNow;
+
+            if (sampledPlan is not null && result.SampledBacklogRisk is not null && !sampledPlan.CanPublishAt(publicationTime))
+            {
+                result = result with
+                {
+                    SampledBacklogRisk = null,
+                    SampledBacklogRiskUnavailableReason = "The sampled forecast publication deadline was exceeded."
+                };
+            }
+
             analyticsMetrics.Publish(result, observation.EvaluationTime);
 
+            if (result.SampledBacklogRisk is not null)
+            {
+                logger.LogInformation(
+                    """
+                    === SAMPLED FORECAST PUBLISHED ===
+                    Publication time: {PublicationTime:O}
+                    Publication delay: {PublicationDelayMs:F3} ms
+                    """,
+                    publicationTime,
+                    (publicationTime - observation.EvaluationTime).TotalMilliseconds);
+            }
+
             // ====================================================
-            // 7. Register the continuous backlog forecast
-            //    for future validation.
+            // 7. Register backlog forecasts for future validation.
             // ====================================================
 
             if (result.BacklogRisk.Horizon > TimeSpan.Zero)
             {
                 var forecast = new BacklogForecast(EvaluationTime: observation.EvaluationTime, Prediction: result.BacklogRisk);
+
+                // Attach the sampled forecast when available.
+
+                if (sampledPlan is not null &&
+                    result.IsSampledBacklogRiskNumericallyUsable &&
+                    result.SampledBacklogRisk is { } sampledPrediction)
+                {
+                    forecast = forecast.WithSampledForecast(
+                        plan: sampledPlan,
+                        sampledPrediction: sampledPrediction,
+                        publicationTime: publicationTime);
+                }
 
                 if (DateTimeOffset.UtcNow < forecast.EndTime)
                 {
@@ -180,15 +260,41 @@ namespace RabbitMQ.MarkovAnalytics.AnalyticsService
                         logger.LogInformation(
                             """
                             === FORECAST REGISTERED ===
-                            Evaluation time: {EvaluationTime}
-                            Forecast end time: {EndTime}
-                            Predicted backlog risk: {Probability:P4}
+                            Evaluation time: {EvaluationTime:O}
+                            Forecast end time: {EndTime:O}
+                            Continuous backlog risk: {ContinuousRisk:P6}
+                            Sampled forecast available: {HasSampledForecast}
                             Pending forecasts: {PendingCount}
                             """,
                             forecast.EvaluationTime,
                             forecast.EndTime,
                             forecast.Prediction.Probability,
+                            forecast.HasSampledForecast,
                             forecastRegistry.Count);
+
+                        if (forecast.SampledForecast is { } sampled)
+                        {
+                            logger.LogInformation(
+                                """
+                                === SAMPLED FORECAST REGISTERED ===
+                                State timestamp: {StateTimestamp:O}
+                                Evaluation time: {EvaluationTime:O}
+                                Publication time: {PublicationTime:O}
+                                Forecast end time: {EndTime:O}
+                                Sampled backlog risk: {SampledRisk:P6}
+                                Expected observation count: {ObservationCount}
+                                First expected observation: {FirstObservation:O}
+                                Last expected observation: {LastObservation:O}
+                                """,
+                                sampled.StateTimestamp,
+                                sampled.EvaluationTime,
+                                sampled.PublicationTime,
+                                sampled.EndTime,
+                                sampled.Prediction.Probability,
+                                sampled.ObservationCount,
+                                sampled.Plan.FirstObservationTime,
+                                sampled.Plan.LastObservationTime);
+                        }
                     }
                     else
                     {

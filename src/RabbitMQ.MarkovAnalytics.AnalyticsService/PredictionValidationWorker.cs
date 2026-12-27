@@ -72,9 +72,12 @@ namespace RabbitMQ.MarkovAnalytics.AnalyticsService
                     === FORECAST VALIDATION ===
                     Evaluation time: {EvaluationTime}
                     Forecast end time: {EndTime}
-                    Predicted probability: {Probability:P4}
+                    Validation mode: {ValidationMode}
+                    Continuous probability: {ContinuousProbability:P4}
+                    Validation probability: {Probability:P4}
                     Validation status: {Status}
-                    Observation count: {SampleCount}
+                    Expected observation count: {ExpectedObservationCount}
+                    Actual observation count: {SampleCount}
                     Maximum observed queue length: {MaximumQueueLength}
                     Largest observation gap: {LargestGap}
                     Observed event: {ObservedEvent}
@@ -82,8 +85,11 @@ namespace RabbitMQ.MarkovAnalytics.AnalyticsService
                     """,
                     result.Forecast.EvaluationTime,
                     result.Forecast.EndTime,
+                    result.UsesSampledForecast ? "Sampled" : "Legacy",
                     result.Forecast.Prediction.Probability,
+                    result.PredictedProbability,
                     result.Status,
+                    result.Forecast.SampledForecast?.ObservationCount,
                     result.SampleCount,
                     result.MaximumObservedQueueLength,
                     result.LargestGap,
@@ -143,6 +149,7 @@ namespace RabbitMQ.MarkovAnalytics.AnalyticsService
                 logger.LogInformation(
                     """
                     === VALIDATION STATISTICS ===
+                    Validation mode: {ValidationMode}
                     Queue threshold: {QueueThreshold}
                     Prediction horizon: {Horizon}
                     Completed forecasts: {CompletedCount}
@@ -155,6 +162,7 @@ namespace RabbitMQ.MarkovAnalytics.AnalyticsService
                     Calibration bias: {CalibrationBias:P4}
                     Expected calibration error: {CalibrationError:P4}
                     """,
+                    snapshot.Cohort.UsesSampledForecast ? "Sampled" : "Legacy",
                     snapshot.Cohort.QueueThreshold,
                     snapshot.Cohort.Horizon,
                     snapshot.CompletedCount,

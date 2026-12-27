@@ -1,4 +1,6 @@
-﻿namespace RabbitMQ.MarkovAnalytics.Engine.Analysis
+﻿using RabbitMQ.MarkovAnalytics.Engine.Prediction;
+
+namespace RabbitMQ.MarkovAnalytics.Engine.Analysis
 {
     public sealed record RabbitMqAnalyticsParameters(
         RetryAwareLoadParameters Load,
@@ -12,5 +14,7 @@
             get;
             init;
         } = Array.Empty<TimeSpan>();
+
+        public SampledForecastPlan? SampledPlan { get; init; }
     }
 }

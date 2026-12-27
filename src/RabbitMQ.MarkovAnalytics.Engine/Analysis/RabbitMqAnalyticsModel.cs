@@ -77,7 +77,17 @@ namespace RabbitMQ.MarkovAnalytics.Engine.Analysis
 
             string? sampledBacklogRiskUnavailableReason = null;
 
-            if (parameters.SampledObservationOffsets.Count > 0)
+            var sampledPlan = parameters.SampledPlan;
+
+            if (sampledPlan is not null && sampledPlan.ForecastHorizon != parameters.PredictionHorizon)
+            {
+                throw new ArgumentException("The sampled forecast horizon does not match the analytics horizon.", nameof(parameters));
+            }
+
+            var sampledOffsets = sampledPlan?.ObservationOffsets ?? parameters.SampledObservationOffsets;
+            var sampledHorizon = sampledPlan?.PropagationHorizon ?? parameters.PredictionHorizon;
+
+            if (sampledOffsets.Count > 0)
             {
                 try
                 {
@@ -86,18 +96,14 @@ namespace RabbitMQ.MarkovAnalytics.Engine.Analysis
                             parameters: mmcParameters,
                             initialSystemMessages: parameters.InitialSystemMessages,
                             queueThreshold: parameters.QueueThreshold,
-                            horizon: parameters.PredictionHorizon,
-                            observationOffsets: parameters.SampledObservationOffsets,
+                            horizon: sampledHorizon,
+                            observationOffsets: sampledOffsets,
                             tolerance: predictionTolerance,
                             maxStateUpdates: maxStateUpdates,
                             cancellationToken: cancellationToken);
                 }
                 catch (InvalidOperationException exception)
                 {
-                    // Preserve the continuous prediction when
-                    // the sampled model exceeds its numerical
-                    // or computation limits.
-
                     sampledBacklogRiskUnavailableReason = exception.Message;
                 }
             }

@@ -95,17 +95,18 @@ builder.Services.AddOpenTelemetry()
 
 builder.Services.AddSingleton(_ => new PendingBacklogForecastRegistry(capacity: 256, ingestionGracePeriod: TimeSpan.FromSeconds(10)));
 builder.Services.AddSingleton<BacklogPredictionValidator>();
+builder.Services.AddSingleton<SampledBacklogPredictionValidator>();
 builder.Services.AddSingleton(_ => new BacklogValidationStatistics(calibrationBinCount: 10));
-builder.Services.AddScoped<IBacklogHistoricalObservationProvider, RabbitMqHistoricalObservationProvider>();
 
-builder.Services.AddScoped(services =>
-    new PredictionValidationService(
-        registry: services.GetRequiredService<PendingBacklogForecastRegistry>(),
-        observationProvider: services.GetRequiredService<IBacklogHistoricalObservationProvider>(),
-        validator: services.GetRequiredService<BacklogPredictionValidator>(),
-        maximumObservationGap: TimeSpan.FromSeconds(7.5),
-        maximumValidationDelay: TimeSpan.FromMinutes(5),
-        maximumBatchSize: 32));
+builder.Services.AddScoped<IBacklogHistoricalObservationProvider, RabbitMqHistoricalObservationProvider>();
+builder.Services.AddScoped(services => new PredictionValidationService(
+    registry: services.GetRequiredService<PendingBacklogForecastRegistry>(),
+    observationProvider: services.GetRequiredService<IBacklogHistoricalObservationProvider>(),
+    validator: services.GetRequiredService<BacklogPredictionValidator>(),
+    maximumObservationGap: TimeSpan.FromSeconds(7.5),
+    maximumValidationDelay: TimeSpan.FromMinutes(5),
+    maximumBatchSize: 32,
+    sampledValidator: services.GetRequiredService<SampledBacklogPredictionValidator>()));
 
 // Background services.
 

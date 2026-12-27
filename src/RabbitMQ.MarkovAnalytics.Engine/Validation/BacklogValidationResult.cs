@@ -7,25 +7,27 @@
         long? MaximumObservedQueueLength,
         TimeSpan? LargestGap)
     {
+        public bool UsesSampledForecast { get; init; }
+
+        public double? PredictedProbability => UsesSampledForecast ? Forecast.SampledForecast?.Prediction.Probability : Forecast.Prediction.Probability;
+
         public bool IsScorable => Status is BacklogValidationStatus.ObservedHit or BacklogValidationStatus.NoHitObserved;
 
         public int? ObservedEvent => Status switch
         {
-            BacklogValidationStatus.ObservedHit => 1,
-            BacklogValidationStatus.NoHitObserved => 0,
-            _ => null
+            BacklogValidationStatus.ObservedHit => 1, BacklogValidationStatus.NoHitObserved => 0, _ => null
         };
 
         public double? SampledSquaredError
         {
             get
             {
-                if (ObservedEvent is not int observedEvent)
+                if (ObservedEvent is not int observedEvent || PredictedProbability is not double probability)
                 {
                     return null;
                 }
 
-                double difference = Forecast.Prediction.Probability - observedEvent;
+                double difference = probability - observedEvent;
 
                 return difference * difference;
             }

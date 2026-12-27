@@ -2,5 +2,6 @@
 {
     public readonly record struct BacklogValidationCohort(
         int QueueThreshold,
-        TimeSpan Horizon);
+        TimeSpan Horizon,
+        bool UsesSampledForecast = false);
 }

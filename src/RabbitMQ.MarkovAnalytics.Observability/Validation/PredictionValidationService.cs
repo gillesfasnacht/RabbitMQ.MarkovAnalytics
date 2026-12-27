@@ -12,6 +12,8 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Validation
 
         private readonly BacklogPredictionValidator _validator;
 
+        private readonly SampledBacklogPredictionValidator? _sampledValidator;
+
         private readonly TimeSpan _maximumObservationGap;
 
         private readonly TimeSpan _maximumValidationDelay;
@@ -24,7 +26,8 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Validation
             BacklogPredictionValidator validator,
             TimeSpan? maximumObservationGap = null,
             TimeSpan? maximumValidationDelay = null,
-            int maximumBatchSize = 32)
+            int maximumBatchSize = 32,
+            SampledBacklogPredictionValidator? sampledValidator = null)
         {
             ArgumentNullException.ThrowIfNull(registry);
             ArgumentNullException.ThrowIfNull(observationProvider);
@@ -33,6 +36,7 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Validation
             _registry = registry;
             _observationProvider = observationProvider;
             _validator = validator;
+            _sampledValidator = sampledValidator;
 
             _maximumObservationGap = maximumObservationGap ?? TimeSpan.FromSeconds(7.5);
             _maximumValidationDelay = maximumValidationDelay ?? TimeSpan.FromMinutes(5);
@@ -65,18 +69,13 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Validation
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                // ====================================================
-                // 3. Exclude forecasts whose threshold was already
-                //    reached at their initial evaluation time.
-                // ====================================================
+                // ========================================================
+                // 3. Perform preliminary forecast validation.
+                // ========================================================
 
-                var preliminaryResult = _validator.Validate(
-                    forecast,
-                    Array.Empty<BacklogObservation>(),
-                    evaluationTime,
-                    _maximumObservationGap);
+                var preliminaryResult = ValidateForecast(forecast, Array.Empty<BacklogObservation>(), evaluationTime);
 
-                if (preliminaryResult.Status == BacklogValidationStatus.AlreadyReachedAtStart)
+                if (preliminaryResult.Status is BacklogValidationStatus.AlreadyReachedAtStart or BacklogValidationStatus.SampledForecastUnavailable)
                 {
                     candidates.Add(preliminaryResult);
 
@@ -133,7 +132,10 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Validation
                                 Status: BacklogValidationStatus.ObservationUnavailable,
                                 SampleCount: 0,
                                 MaximumObservedQueueLength: null,
-                                LargestGap: null));
+                                LargestGap: null)
+                            {
+                                UsesSampledForecast = _sampledValidator is not null
+                            });
                     }
 
                     continue;
@@ -145,7 +147,7 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Validation
                 // 5. Validate the observed outcome.
                 // ====================================================
 
-                var result = _validator.Validate(forecast, observations, evaluationTime, _maximumObservationGap);
+                var result = ValidateForecast(forecast, observations, evaluationTime);
 
                 if (result.Status != BacklogValidationStatus.Pending)
                 {
@@ -177,9 +179,19 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Validation
             // ========================================================
 
             return new PredictionValidationBatch(
-                CompletedResults: completed.AsReadOnly(),
-                CollectionFailures: failures.AsReadOnly(),
+                CompletedResults: completed.AsReadOnly(), 
+                CollectionFailures: failures.AsReadOnly(), 
                 PendingCount: _registry.Count);
+        }
+
+        private BacklogValidationResult ValidateForecast(BacklogForecast forecast, IEnumerable<BacklogObservation> observations, DateTimeOffset evaluationTime)
+        {
+            if (_sampledValidator is not null)
+            {
+                return _sampledValidator.Validate(forecast, observations, evaluationTime);
+            }
+
+            return _validator.Validate(forecast, observations, evaluationTime, _maximumObservationGap);
         }
     }
 }

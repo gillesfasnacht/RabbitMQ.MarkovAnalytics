@@ -44,11 +44,21 @@ namespace RabbitMQ.MarkovAnalytics.Engine.Validation.Statistics
             ArgumentNullException.ThrowIfNull(result.Forecast.Prediction);
 
             var prediction = result.Forecast.Prediction;
-            var cohort = new BacklogValidationCohort(QueueThreshold: prediction.QueueThreshold, Horizon: prediction.Horizon);
+
+            var cohort = new BacklogValidationCohort(
+                QueueThreshold: prediction.QueueThreshold,
+                Horizon: prediction.Horizon,
+                UsesSampledForecast: result.UsesSampledForecast);
 
             ValidateCohort(cohort);
 
-            double probability = prediction.Probability;
+            double? predictionProbability = result.PredictedProbability;
+            double probability = predictionProbability.GetValueOrDefault();
+
+            if ((result.IsScorable && predictionProbability is null) || !double.IsFinite(probability) || probability < 0 || probability > 1)
+            {
+                throw new ArgumentOutOfRangeException(nameof(result), "Invalid prediction probability.");
+            }
 
             if (!double.IsFinite(probability) || probability < 0 || probability > 1)
             {
