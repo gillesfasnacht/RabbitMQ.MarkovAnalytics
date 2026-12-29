@@ -148,6 +148,22 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Observability
             Assert.Equal(EndTime, result[1].Timestamp);
         }
 
+        [Fact]
+        public async Task CollectAsync_LeaderChange_JoinsOnlySamplesFromTheSameBroker()
+        {
+            using var httpClient = CreateHttpClient(
+                Matrix(Series("b:" + Ready, (10, 4), (15, 7)),
+                    Series("b:" + Unacked, (10, 2), (15, 1)),
+                    Series("b:" + Consumers, (10, 6), (15, 6)),
+                    Series("a:" + Ready, (5, 3)),
+                    Series("a:" + Unacked, (5, 1)),
+                    Series("a:" + Consumers, (5, 6))),
+                Matrix(Series("a:up", (5, 1), (10, 1)), Series("b:up", (10, 0), (15, 1))));
+
+            var result = await CreateProvider(httpClient).CollectAsync(StartTime, EndTime, TestContext.Current.CancellationToken);
+            Assert.Equal(new long[] { 4, 8 }, result.Select(item => item.SystemMessages));
+        }
+
         private static RabbitMqHistoricalObservationProvider CreateProvider(HttpClient httpClient)
         {
             return new RabbitMqHistoricalObservationProvider(new PrometheusQueryClient(httpClient));
@@ -172,7 +188,8 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Observability
                     {
                         metric = new Dictionary<string, string>
                         {
-                            ["__name__"] = item.Name
+                            ["__name__"] = item.Name.Split(':')[^1],
+                            ["instance"] = item.Name.Contains(':') ? item.Name.Split(':')[0] : "rabbitmq"
                         },
 
                         values = item.Points.Select(point =>

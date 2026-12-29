@@ -6,7 +6,7 @@ var builder = Host.CreateApplicationBuilder(args);
 
 builder.AddServiceDefaults();
 
-builder.AddRabbitMQClient("rabbitmq");
+builder.AddAnalyticsRabbitMQ();
 
 builder.Services
     .AddOptions<ExperimentOptions>()
@@ -41,8 +41,6 @@ builder.Services
             options.Consumer.MaxRetries >= 0,
         "MaxRetries cannot be negative.")
     .ValidateOnStart();
-
-builder.Services.AddSingleton<IRabbitMqTopologyInitializer, RabbitMqTopologyInitializer>();
 
 builder.Services.AddSingleton<ConsumerMetrics>();
 

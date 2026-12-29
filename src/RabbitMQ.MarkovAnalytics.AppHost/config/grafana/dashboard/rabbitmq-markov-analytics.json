@@ -28,7 +28,7 @@
       }
     ],
     "cursorSync": "Off",
-    "description": "Laboratory dashboard: broker metrics are filtered by queue and vhost, instance rabbitmq:15692. Application metrics are global and not isolated by queue or experiment; use one experiment at a time with the matching queue. Manual variables are reference values, not worker controls. Effective service rate is a manual calibration from a saturated test, not a live maximum capacity measurement. Capacity and Little’s law comparisons assume no retries/rejections and a sufficiently stationary regime.",
+    "description": "Laboratory dashboard: broker metrics are filtered by queue and vhost across RabbitMQ nodes. Application metrics are global and not isolated by queue or experiment; use one experiment at a time with the matching queue. Manual variables are reference values, not worker controls. Effective service rate is a manual calibration from a saturated test, not a live maximum capacity measurement. Capacity and Little’s law comparisons assume no retries/rejections and a sufficiently stationary regime.",
     "editable": true,
     "elements": {
       "panel-10": {
@@ -1479,7 +1479,7 @@
                       "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
-                        "expr": "sum(rabbitmq_detailed_queue_messages_ready{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"})",
+                        "expr": "sum(rabbitmq_detailed_queue_messages_ready{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"} and on(instance,queue,vhost) topk by(queue,vhost) (1, timestamp(rabbitmq_detailed_queue_messages_ready{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"})))",
                         "instant": false,
                         "legendFormat": "Ready",
                         "range": true
@@ -1608,7 +1608,7 @@
                       "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
-                        "expr": "sum(rabbitmq_detailed_queue_messages_unacked{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"})",
+                        "expr": "sum(rabbitmq_detailed_queue_messages_unacked{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"} and on(instance,queue,vhost) topk by(queue,vhost) (1, timestamp(rabbitmq_detailed_queue_messages_unacked{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"})))",
                         "instant": false,
                         "legendFormat": "Unacked",
                         "range": true
@@ -1737,7 +1737,7 @@
                       "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
-                        "expr": "sum(rabbitmq_detailed_queue_messages{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"})",
+                        "expr": "sum(rabbitmq_detailed_queue_messages{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"} and on(instance,queue,vhost) topk by(queue,vhost) (1, timestamp(rabbitmq_detailed_queue_messages{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"})))",
                         "instant": false,
                         "legendFormat": "Total",
                         "range": true
@@ -1866,7 +1866,7 @@
                       "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
-                        "expr": "sum(rabbitmq_detailed_queue_consumers{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"})",
+                        "expr": "sum(rabbitmq_detailed_queue_consumers{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"} and on(instance,queue,vhost) topk by(queue,vhost) (1, timestamp(rabbitmq_detailed_queue_consumers{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"})))",
                         "instant": true,
                         "legendFormat": "Consumers",
                         "range": false
@@ -1953,7 +1953,7 @@
                       "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
-                        "expr": "100 * avg(rabbitmq_detailed_queue_consumer_capacity{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"})",
+                        "expr": "100 * avg(rabbitmq_detailed_queue_consumer_capacity{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"} and on(instance,queue,vhost) topk by(queue,vhost) (1, timestamp(rabbitmq_detailed_queue_consumer_capacity{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"})))",
                         "instant": true,
                         "legendFormat": "Delivery availability",
                         "range": false
@@ -2057,7 +2057,7 @@
                       "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
-                        "expr": "sum(rabbitmq_detailed_queue_messages{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${dead_letter_queue}\",vhost=\"${vhost}\"})",
+                        "expr": "sum(rabbitmq_detailed_queue_messages{job=\"rabbitmq-detailed\",queue=\"${dead_letter_queue}\",vhost=\"${vhost}\"} and on(instance,queue,vhost) topk by(queue,vhost) (1, timestamp(rabbitmq_detailed_queue_messages{job=\"rabbitmq-detailed\",queue=\"${dead_letter_queue}\",vhost=\"${vhost}\"})))",
                         "instant": true,
                         "legendFormat": "DLQ depth",
                         "range": false
@@ -2144,7 +2144,7 @@
                       "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
-                        "expr": "sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$measurement_window]))",
+                        "expr": "sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}[$measurement_window]))",
                         "instant": true,
                         "legendFormat": "λ",
                         "range": false
@@ -2393,7 +2393,7 @@
                       "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
-                        "expr": "(sum(rabbitmq_detailed_queue_consumers{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"})) * scalar(vector(${effective_mu}) > 0)",
+                        "expr": "(sum(rabbitmq_detailed_queue_consumers{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"} and on(instance,queue,vhost) topk by(queue,vhost) (1, timestamp(rabbitmq_detailed_queue_consumers{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"})))) * scalar(vector(${effective_mu}) > 0)",
                         "instant": true,
                         "legendFormat": "c × calibrated μ",
                         "range": false
@@ -2476,7 +2476,7 @@
                       "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
-                        "expr": "100 * (sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$measurement_window]))) / (((sum(rabbitmq_detailed_queue_consumers{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"})) * scalar(vector(${effective_mu}) > 0)) > 0)",
+                        "expr": "100 * (sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}[$measurement_window]))) / (((sum(rabbitmq_detailed_queue_consumers{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"} and on(instance,queue,vhost) topk by(queue,vhost) (1, timestamp(rabbitmq_detailed_queue_consumers{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"})))) * scalar(vector(${effective_mu}) > 0)) > 0)",
                         "instant": true,
                         "legendFormat": "λ / capacity",
                         "range": false
@@ -2584,7 +2584,7 @@
                       "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
-                        "expr": "((sum(rabbitmq_detailed_queue_consumers{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"})) * scalar(vector(${effective_mu}) > 0)) - (sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$measurement_window])))",
+                        "expr": "((sum(rabbitmq_detailed_queue_consumers{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"} and on(instance,queue,vhost) topk by(queue,vhost) (1, timestamp(rabbitmq_detailed_queue_consumers{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"})))) * scalar(vector(${effective_mu}) > 0)) - (sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}[$measurement_window])))",
                         "instant": true,
                         "legendFormat": "Capacity − λ",
                         "range": false
@@ -2671,7 +2671,7 @@
                       "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
-                        "expr": "floor((sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$measurement_window]))) / (vector(${effective_mu}) > 0)) + 1",
+                        "expr": "floor((sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}[$measurement_window]))) / (vector(${effective_mu}) > 0)) + 1",
                         "instant": true,
                         "legendFormat": "Minimum c",
                         "range": false
@@ -2754,7 +2754,7 @@
                       "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
-                        "expr": "(sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$measurement_window]))) < bool ((sum(rabbitmq_detailed_queue_consumers{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"})) * scalar(vector(${effective_mu}) > 0))",
+                        "expr": "(sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}[$measurement_window]))) < bool ((sum(rabbitmq_detailed_queue_consumers{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"} and on(instance,queue,vhost) topk by(queue,vhost) (1, timestamp(rabbitmq_detailed_queue_consumers{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"})))) * scalar(vector(${effective_mu}) > 0))",
                         "instant": true,
                         "legendFormat": "Stable if λ < capacity",
                         "range": false
@@ -2858,7 +2858,7 @@
                       "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
-                        "expr": "sum(avg_over_time(rabbitmq_detailed_queue_messages_ready{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))",
+                        "expr": "avg_over_time((sum(rabbitmq_detailed_queue_messages_ready{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"} and on(instance,queue,vhost) topk by(queue,vhost) (1, timestamp(rabbitmq_detailed_queue_messages_ready{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}))))[$little_window:5s])",
                         "instant": false,
                         "legendFormat": "Mean Lq",
                         "range": true
@@ -2971,7 +2971,7 @@
                       "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
-                        "expr": "(1000 * (sum(avg_over_time(rabbitmq_detailed_queue_messages_ready{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))) / ((sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))) > 0)) and (abs((sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))) - (sum(rate(rabbitmq_detailed_queue_messages_acked_total{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window])))) <= 0.05 * (sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))))",
+                        "expr": "(1000 * (avg_over_time((sum(rabbitmq_detailed_queue_messages_ready{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"} and on(instance,queue,vhost) topk by(queue,vhost) (1, timestamp(rabbitmq_detailed_queue_messages_ready{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}))))[$little_window:5s])) / ((sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))) > 0)) and (abs((sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))) - (sum(rate(rabbitmq_detailed_queue_messages_acked_total{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window])))) <= 0.05 * (sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))))",
                         "instant": false,
                         "legendFormat": "Little Wq",
                         "range": true
@@ -3084,7 +3084,7 @@
                       "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
-                        "expr": "(1000 * (sum(avg_over_time(rabbitmq_detailed_queue_messages{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))) / ((sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))) > 0)) and (abs((sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))) - (sum(rate(rabbitmq_detailed_queue_messages_acked_total{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window])))) <= 0.05 * (sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))))",
+                        "expr": "(1000 * (avg_over_time((sum(rabbitmq_detailed_queue_messages{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"} and on(instance,queue,vhost) topk by(queue,vhost) (1, timestamp(rabbitmq_detailed_queue_messages{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}))))[$little_window:5s])) / ((sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))) > 0)) and (abs((sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))) - (sum(rate(rabbitmq_detailed_queue_messages_acked_total{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window])))) <= 0.05 * (sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))))",
                         "instant": false,
                         "legendFormat": "Little W",
                         "range": true
@@ -3197,7 +3197,7 @@
                       "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
-                        "expr": "(1000 * (sum(avg_over_time(rabbitmq_detailed_queue_messages_ready{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))) / ((sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))) > 0)) and (abs((sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))) - (sum(rate(rabbitmq_detailed_queue_messages_acked_total{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window])))) <= 0.05 * (sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))))",
+                        "expr": "(1000 * (avg_over_time((sum(rabbitmq_detailed_queue_messages_ready{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"} and on(instance,queue,vhost) topk by(queue,vhost) (1, timestamp(rabbitmq_detailed_queue_messages_ready{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}))))[$little_window:5s])) / ((sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))) > 0)) and (abs((sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))) - (sum(rate(rabbitmq_detailed_queue_messages_acked_total{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window])))) <= 0.05 * (sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))))",
                         "instant": false,
                         "legendFormat": "Broker Wq",
                         "range": true
@@ -3241,7 +3241,7 @@
                       "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
-                        "expr": "(1000 * (sum(avg_over_time(rabbitmq_detailed_queue_messages{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))) / ((sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))) > 0)) and (abs((sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))) - (sum(rate(rabbitmq_detailed_queue_messages_acked_total{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window])))) <= 0.05 * (sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))))",
+                        "expr": "(1000 * (avg_over_time((sum(rabbitmq_detailed_queue_messages{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"} and on(instance,queue,vhost) topk by(queue,vhost) (1, timestamp(rabbitmq_detailed_queue_messages{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}))))[$little_window:5s])) / ((sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))) > 0)) and (abs((sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))) - (sum(rate(rabbitmq_detailed_queue_messages_acked_total{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window])))) <= 0.05 * (sum(rate(rabbitmq_detailed_queue_exchange_messages_published_total{job=\"rabbitmq-detailed\",queue=\"${queue}\",vhost=\"${vhost}\"}[$little_window]))))",
                         "instant": false,
                         "legendFormat": "Broker W",
                         "range": true

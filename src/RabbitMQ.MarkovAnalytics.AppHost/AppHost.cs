@@ -18,9 +18,46 @@ var cache = builder.AddRedis("cache");
 var rabbitmqUser = builder.AddParameter("rabbitmq-admin-user");
 var rabbitmqPassword = builder.AddParameter("rabbitmq-admin-password", secret: true);
 
-var rabbitmq = builder.AddRabbitMQ("rabbitmq", userName: rabbitmqUser, password: rabbitmqPassword)
-    .WithManagementPlugin()
-    .WithDataVolume($"{volumePrefix}rabbitmq-data");
+var mode = (builder.Configuration["RabbitMQ:Mode"] ?? "dev").Trim().ToLowerInvariant();
+var quorumSize = mode switch
+{
+    "classic" => 0,
+    "dev" => 1,
+    "production" => 3,
+    _ => throw new InvalidOperationException("RabbitMQ:Mode must be dev, production or classic.")
+};
+var brokers = new List<IResourceBuilder<RabbitMQServerResource>>();
+var cookie = quorumSize == 3
+    ? builder.AddParameter("rabbitmq-erlang-cookie", new GenerateParameterDefault
+        { MinLength = 48, Special = false }, secret: true, persist: true)
+    : null;
+
+for (var index = 1; index <= Math.Max(1, quorumSize); index++)
+{
+    var name = index == 1 ? "rabbitmq" : $"rabbitmq-{index}";
+    var node = builder.AddRabbitMQ(name, userName: rabbitmqUser, password: rabbitmqPassword);
+    // Serialize WSLC certificate copies. Waiting for health here could block quorum formation.
+    if (brokers.Count > 0)
+        node.WaitForStart(brokers[^1]);
+
+    if (quorumSize == 0)
+    {
+        node.WithDataVolume($"{volumePrefix}rabbitmq-data");
+    }
+    else
+    {
+        // A queue type is immutable. Keep the existing classic database intact.
+        node.WithImageTag("4.3")
+            .WithDataVolume($"{volumePrefix}rabbitmq-{mode}-{index}")
+            .WithContainerRuntimeArgs("--hostname", name)
+            .WithEnvironment("RABBITMQ_NODENAME", $"rabbit@{name}")
+            .WithBindMount($"./config/rabbitmq/{mode}.conf", "/etc/rabbitmq/conf.d/20-cluster.conf", isReadOnly: true);
+        if (cookie is not null)
+            node.WithEnvironment("RABBITMQ_ERLANG_COOKIE", cookie);
+    }
+    brokers.Add(node.WithManagementPlugin());
+}
+var brokerTargets = quorumSize == 3 ? "./config/rabbitmq/cluster.json" : "./config/rabbitmq/single.json";
 
 // --- 1. CONFIGURATION FILES ---
 //
@@ -76,6 +113,7 @@ var tempo = builder.AddContainer("tempo", "grafana/tempo", "3.0.5")
 //
 var prometheus = builder.AddContainer("prometheus", "prom/prometheus", "v3.13.5")
     .WithBindMount(prometheusConfigPath, "/etc/prometheus/prometheus.yml", isReadOnly: true)
+    .WithBindMount(brokerTargets, "/etc/rabbitmq-targets.json", isReadOnly: true)
     .WithVolume($"{volumePrefix}prometheus-data", "/prometheus")
     .WithHttpEndpoint(port: 9090, targetPort: 9090)
     .WithArgs("--config.file=/etc/prometheus/prometheus.yml", "--web.enable-otlp-receiver", "--web.enable-remote-write-receiver", "--enable-feature=exemplar-storage")
@@ -88,6 +126,7 @@ var prometheus = builder.AddContainer("prometheus", "prom/prometheus", "v3.13.5"
 // OpenTelemetry Collector repository : https://github.com/open-telemetry/opentelemetry-collector/releases
 //
 var otelCollector = builder.AddOpenTelemetryCollector(name: "otel-collector", configFileLocation: otelCollectorConfigPath)
+    .WithBindMount(brokerTargets, "/etc/rabbitmq-targets.json", isReadOnly: true)
     .WaitFor(loki)
     .WaitFor(tempo)
     .WaitFor(prometheus);
@@ -136,16 +175,21 @@ builder.AddDotnetProject("webfrontend", "../RabbitMQ.MarkovAnalytics.Web/RabbitM
 // --- 10. RabbitMQ Producer ---
 //
 var producer = builder.AddDotnetProject("producer", "../RabbitMQ.MarkovAnalytics.Producer/RabbitMQ.MarkovAnalytics.Producer.csproj")
-    .WithReference(rabbitmq)
-    .WaitFor(rabbitmq)
+    .WithEnvironment("RabbitMQ__QuorumSize", quorumSize.ToString())
     .WaitFor(otelCollector);
 
 // --- 11. RabbitMQ Consumer ---
 //
 var consumer = builder.AddDotnetProject("consumer", "../RabbitMQ.MarkovAnalytics.Consumer/RabbitMQ.MarkovAnalytics.Consumer.csproj")
-    .WithReference(rabbitmq)
-    .WaitFor(rabbitmq)
+    .WithEnvironment("RabbitMQ__QuorumSize", quorumSize.ToString())
     .WaitFor(otelCollector);
+
+// Declare queues only once all members are healthy.
+foreach (var broker in brokers)
+{
+    producer.WithReference(broker).WaitFor(broker);
+    consumer.WithReference(broker).WaitFor(broker);
+}
 
 // --- 12. Analytics Service ---
 //
@@ -175,7 +219,8 @@ if (builder.ExecutionContext.IsRunMode)
         return Task.CompletedTask;
     });
 
-    StartupHealthCheck.DelayFirstCheck(builder.Services, rabbitmq.Resource, TimeSpan.FromSeconds(6));
+    foreach (var broker in brokers)
+        StartupHealthCheck.DelayFirstCheck(builder.Services, broker.Resource, TimeSpan.FromSeconds(6));
     // The local query frontend discovers its scheduler on the first 10-second refresh.
     StartupHealthCheck.DelayFirstCheck(builder.Services, loki.Resource, TimeSpan.FromSeconds(12));
     StartupHealthCheck.DelayFirstCheck(builder.Services, grafana.Resource, TimeSpan.FromSeconds(6));

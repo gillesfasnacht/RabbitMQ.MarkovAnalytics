@@ -6,13 +6,16 @@
 
         private const string QueueSelector =
             """
-            {job="rabbitmq-detailed",instance="rabbitmq:15692",queue="analytics.messages",vhost="/"}
+            {job="rabbitmq-detailed",queue="analytics.messages",vhost="/"}
             """;
 
-        private const string BrokerSelector =
-            """
-            {job="rabbitmq-detailed",instance="rabbitmq:15692"}
-            """;
+        // Detailed queue samples are emitted by the current leader only.
+        private const string BrokerUp = "up{job=\"rabbitmq-detailed\"}";
+        // After a restart Prometheus may still return the previous leader's last sample.
+        // Keep only the newest queue sample collected with its broker's latest scrape.
+        private const string LeaderFilter =
+            " and on(instance) topk(1, timestamp(rabbitmq_detailed_queue_messages_ready" +
+            QueueSelector + ") == on(instance) timestamp(" + BrokerUp + "))";
 
         public static TimeSpan MeasurementWindow => TimeSpan.FromMinutes(WindowMinutes);
 
@@ -28,11 +31,11 @@
                 Tag(QueueMetric("rabbitmq_detailed_queue_messages_ready"), "ready_messages"),
                 Tag(QueueMetric("rabbitmq_detailed_queue_messages_unacked"), "unacked_messages"),
                 Tag(QueueMetric("rabbitmq_detailed_queue_consumers"), "consumers"),
-                Tag($"sum(up{BrokerSelector})", "broker_up"),
+                Tag(BrokerUp + LeaderFilter, "broker_up"),
                 Tag(QueueTimestamp("rabbitmq_detailed_queue_messages_ready"), "ready_scrape_timestamp"),
                 Tag(QueueTimestamp("rabbitmq_detailed_queue_messages_unacked"), "unacked_scrape_timestamp"),
                 Tag(QueueTimestamp("rabbitmq_detailed_queue_consumers"), "consumers_scrape_timestamp"),
-                Tag($"timestamp(up{BrokerSelector})", "broker_scrape_timestamp")
+                Tag($"timestamp({BrokerUp})" + LeaderFilter, "broker_scrape_timestamp")
             });
 
         private static string Rate(string metric) => $"sum(rate({metric}[{WindowMinutes}m]))";
@@ -41,7 +44,7 @@
             $"sum(increase(markov_consumer_outcomes_sampled_total" +
             $"{{outcome=\"{outcome}\"}}[{WindowMinutes}m]))";
 
-        private static string QueueMetric(string metric) => $"sum({metric}{QueueSelector})";
+        private static string QueueMetric(string metric) => $"sum({metric}{QueueSelector}{LeaderFilter})";
 
         private static string Tag(string expression,
             string measurement) =>
@@ -52,6 +55,6 @@
             )
             """;
 
-        private static string QueueTimestamp(string metric) => $"timestamp({metric}{QueueSelector})";
+        private static string QueueTimestamp(string metric) => $"timestamp({metric}{QueueSelector}){LeaderFilter}";
     }
 }

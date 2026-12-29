@@ -21,6 +21,7 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
         ILogger<ConsumerWorker> logger) : BackgroundService
     {
         private readonly ExperimentOptions _options = options.Value;
+        private readonly DeliveryHistory _history = new();
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
@@ -148,6 +149,8 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
             long attemptStart = Stopwatch.GetTimestamp();
 
             bool attemptCompleted = false;
+            ExperimentMessage? owned = null;
+            bool processed = false;
 
             metrics.ReceivedMessages.Add(1);
             metrics.ActiveMessages.Add(1);
@@ -156,8 +159,9 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
             {
                 var message = JsonSerializer.Deserialize<ExperimentMessage>(delivery.Body.Span);
 
-                if (message is null)
+                if (message is null || message.MessageId == Guid.Empty || message.Attempt < 1)
                 {
+                    logger.LogError("Invalid message identity or attempt in {ConsumerName}.", consumerName);
                     await channel.BasicNackAsync(
                         deliveryTag: delivery.DeliveryTag,
                         multiple: false,
@@ -168,6 +172,14 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
                     return;
                 }
+
+                if (!await _history.TryBeginAsync(message.MessageId, message.Attempt, cancellationToken))
+                {
+                    logger.LogInformation("Duplicate {MessageId} attempt {Attempt} skipped.", message.MessageId, message.Attempt);
+                    await channel.BasicAckAsync(delivery.DeliveryTag, false, cancellationToken);
+                    return;
+                }
+                owned = message;
 
                 if (message.Attempt == 1 && !delivery.Redelivered)
                 {
@@ -192,6 +204,8 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
                 {
                     case ProcessingOutcome.Success:
 
+                        // A lost acknowledgement must not repeat a completed operation.
+                        processed = true;
                         await channel.BasicAckAsync(deliveryTag: delivery.DeliveryTag, multiple: false, cancellationToken: cancellationToken);
 
                         metrics.AcknowledgedMessages.Add(1);
@@ -206,6 +220,7 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
                             message,
                             cancellationToken);
 
+                        processed = true;
                         await channel.BasicAckAsync(
                             deliveryTag: delivery.DeliveryTag,
                             multiple: false,
@@ -224,6 +239,7 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
                             cancellationToken: cancellationToken);
 
                         metrics.RejectedMessages.Add(1);
+                        processed = true;
 
                         break;
                 }
@@ -270,6 +286,12 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
             }
             finally
             {
+                if (owned is not null)
+                {
+                    _history.Finish(owned.MessageId, owned.Attempt, processed);
+                    if (processed)
+                        logger.LogDebug("Processed {MessageId} attempt {Attempt}", owned.MessageId, owned.Attempt);
+                }
                 if (attemptCompleted)
                 {
                     metrics.AttemptDuration.Record(Stopwatch.GetElapsedTime(attemptStart).TotalMilliseconds);
@@ -279,7 +301,7 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
             }
         }
 
-        private static async Task PublishRetryAsync(
+        private async Task PublishRetryAsync(
             IChannel channel,
             ExperimentMessage message,
             CancellationToken cancellationToken)
@@ -301,13 +323,16 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
                 Type = nameof(ExperimentMessage)
             };
 
-            await channel.BasicPublishAsync(
+            await ConfirmedPublication.SendAsync(token => channel.BasicPublishAsync(
                 exchange: RabbitMqTopology.Exchange,
                 routingKey: RabbitMqTopology.RoutingKey,
                 mandatory: true,
                 basicProperties: properties,
                 body: body,
-                cancellationToken: cancellationToken);
+                cancellationToken: token),
+                (error, delay) => logger.LogWarning(error,
+                    "Unconfirmed retry for {MessageId} attempt {Attempt}, retrying in {Delay}.",
+                    retryMessage.MessageId, retryMessage.Attempt, delay), cancellationToken);
         }
     }
 }

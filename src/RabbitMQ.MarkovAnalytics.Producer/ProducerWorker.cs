@@ -56,6 +56,9 @@ namespace RabbitMQ.MarkovAnalytics.Producer
 
             double? previousArrivalMs = null;
 
+            // Stop scheduling immediately, but allow an outstanding broker confirmation to arrive.
+            using var drain = new CancellationTokenSource();
+            using var registration = stoppingToken.Register(() => drain.CancelAfter(TimeSpan.FromSeconds(5)));
             while (!stoppingToken.IsCancellationRequested)
             {
                 double intervalMs = sampler.Sample(_options.Producer.ArrivalDistribution, meanIntervalMs);
@@ -105,22 +108,29 @@ namespace RabbitMQ.MarkovAnalytics.Producer
 
                 try
                 {
-                    await channel.BasicPublishAsync(
+                    await ConfirmedPublication.SendAsync(token => channel.BasicPublishAsync(
                         exchange: RabbitMqTopology.Exchange,
                         routingKey: RabbitMqTopology.RoutingKey,
                         mandatory: true,
                         basicProperties: properties,
                         body: body,
-                        cancellationToken: stoppingToken);
+                        cancellationToken: token),
+                        (error, delay) =>
+                        {
+                            metrics.PublicationErrors.Add(1);
+                            logger.LogWarning(error, "Unconfirmed {MessageId}, retrying in {Delay}.", message.MessageId, delay);
+                        }, drain.Token);
 
+                    logger.LogDebug("Confirmed {MessageId} sequence {Sequence}", message.MessageId, message.SequenceNumber);
                     metrics.PublishedMessages.Add(1);
 
                     metrics.PublicationDuration.Record(
                         Stopwatch.GetElapsedTime(publicationStart)
                             .TotalMilliseconds);
                 }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                catch (OperationCanceledException) when (drain.IsCancellationRequested)
                 {
+                    logger.LogWarning("Shutdown before confirmation of {MessageId}.", message.MessageId);
                     break;
                 }
                 catch (AlreadyClosedException exception) when (RabbitMqShutdown.IsExpected(exception, stoppingToken))

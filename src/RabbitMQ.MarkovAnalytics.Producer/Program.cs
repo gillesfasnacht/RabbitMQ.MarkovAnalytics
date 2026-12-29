@@ -6,7 +6,7 @@ var builder = Host.CreateApplicationBuilder(args);
 
 builder.AddServiceDefaults();
 
-builder.AddRabbitMQClient("rabbitmq");
+builder.AddAnalyticsRabbitMQ();
 
 builder.Services
     .AddOptions<ExperimentOptions>()
@@ -21,8 +21,6 @@ builder.Services
             Enum.IsDefined(options.Producer.ArrivalDistribution),
         "Invalid arrival distribution.")
     .ValidateOnStart();
-
-builder.Services.AddSingleton<IRabbitMqTopologyInitializer, RabbitMqTopologyInitializer>();
 
 builder.Services.AddSingleton<ProducerMetrics>();
 

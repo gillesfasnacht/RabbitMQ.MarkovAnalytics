@@ -2605,7 +2605,7 @@
                       "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
-                        "expr": "sum(rabbitmq_detailed_queue_messages_ready{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"analytics.messages\",vhost=\"/\"})",
+                        "expr": "sum(rabbitmq_detailed_queue_messages_ready{job=\"rabbitmq-detailed\",queue=\"analytics.messages\",vhost=\"/\"} and on(instance,queue,vhost) topk by(queue,vhost) (1, timestamp(rabbitmq_detailed_queue_messages_ready{job=\"rabbitmq-detailed\",queue=\"analytics.messages\",vhost=\"/\"})))",
                         "instant": false,
                         "legendFormat": "Observed ready messages",
                         "range": true
@@ -2963,7 +2963,7 @@
                       "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
-                        "expr": "sum(avg_over_time(rabbitmq_detailed_queue_messages_ready{job=\"rabbitmq-detailed\",instance=\"rabbitmq:15692\",queue=\"analytics.messages\",vhost=\"/\"}[5m]))",
+                        "expr": "avg_over_time((sum(rabbitmq_detailed_queue_messages_ready{job=\"rabbitmq-detailed\",queue=\"analytics.messages\",vhost=\"/\"} and on(instance,queue,vhost) topk by(queue,vhost) (1, timestamp(rabbitmq_detailed_queue_messages_ready{job=\"rabbitmq-detailed\",queue=\"analytics.messages\",vhost=\"/\"}))))[5m:5s])",
                         "instant": false,
                         "legendFormat": "Observed ready mean (5m)",
                         "range": true

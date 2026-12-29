@@ -116,10 +116,31 @@ Aspire orchestrates the .NET services and infrastructure containers. In the refe
 | --- | --- | --- |
 | Main exchange | `analytics.exchange` | Durable, direct |
 | Main routing key | `analytics.message` | Main queue binding |
-| Main queue | `analytics.messages` | Durable classic queue, dead-letter configuration |
+| Main queue | `analytics.messages` | Durable quorum queue by default, dead-letter configuration |
 | Dead-letter exchange | `analytics.dlx` | Durable, direct |
 | Dead-letter routing key | `analytics.dead` | Dead-letter binding |
-| Dead-letter queue | `analytics.deadletters` | Durable classic queue |
+| Dead-letter queue | `analytics.deadletters` | Durable quorum queue by default |
+
+Set `RabbitMQ:Mode` in AppHost's `appsettings.json` or override it in PowerShell before starting Aspire.
+
+```powershell
+$env:RabbitMQ__Mode = 'production'
+aspire run
+```
+
+| Mode | Brokers | Storage and availability |
+| --- | ---: | --- |
+| `dev` (default) | 1 | Single-member quorum queues without redundancy |
+| `production` | 3 | Three members per queue. Two must remain online. All containers share the same host. |
+| `classic` | 1 | Classic queues on the original data volume |
+
+Stop Aspire before switching modes. Each mode uses separate volumes. Switching modes leaves existing messages on their original volumes and does not migrate them. Keep the generated `rabbitmq-erlang-cookie` stable when reusing the three-node cluster. To return to the configured default, run `Remove-Item Env:RabbitMQ__Mode` in the same PowerShell session.
+
+In quorum mode the main queue uses at-least-once dead lettering, rejects new publishes on overflow and limits broker redeliveries to five. Application retries have their own budget.
+
+The producer and the consumer's retry publisher replay uncertain publications with the original payload and message ID. Each confirmation has a 15-second deadline. Transient failures allow up to 12 retries with exponential backoff from 250 ms to 5 seconds. Unroutable returns and protocol configuration errors surface immediately. The producer allows five seconds for an outstanding confirmation at shutdown. Pending publications are held in memory.
+
+The six workers share a process-local history of the last 100,000 completed (message ID, attempt) pairs. Concurrent duplicates wait for the original attempt. A later business retry has a new attempt number and remains eligible. Restarts, separate consumer processes and eviction can allow duplicate processing. Use durable idempotency records for external side effects.
 
 Messages include an experiment ID, message ID, sequence number, creation timestamp and attempt number. The producer uses publisher confirmations. Consumers acknowledge successful messages explicitly; application retries republish the message with an incremented attempt number, then acknowledge the original delivery. A failed message or exhausted retry budget is rejected without requeueing and routed through the dead-letter exchange.
 
@@ -701,19 +722,19 @@ Evaluate these two expressions separately. The retry counter represents complete
 **Messages waiting in the main queue**
 
 ```promql
-sum(rabbitmq_detailed_queue_messages_ready{job="rabbitmq-detailed",instance="rabbitmq:15692",queue="analytics.messages",vhost="/"})
+sum(rabbitmq_detailed_queue_messages_ready{job="rabbitmq-detailed",queue="analytics.messages",vhost="/"} and on(instance,queue,vhost) topk by(queue,vhost) (1, timestamp(rabbitmq_detailed_queue_messages_ready{job="rabbitmq-detailed",queue="analytics.messages",vhost="/"})))
 ```
 
 **Registered consumers**
 
 ```promql
-sum(rabbitmq_detailed_queue_consumers{job="rabbitmq-detailed",instance="rabbitmq:15692",queue="analytics.messages",vhost="/"})
+sum(rabbitmq_detailed_queue_consumers{job="rabbitmq-detailed",queue="analytics.messages",vhost="/"} and on(instance,queue,vhost) topk by(queue,vhost) (1, timestamp(rabbitmq_detailed_queue_consumers{job="rabbitmq-detailed",queue="analytics.messages",vhost="/"})))
 ```
 
 **Dead-letter queue depth**
 
 ```promql
-sum(rabbitmq_detailed_queue_messages{job="rabbitmq-detailed",instance="rabbitmq:15692",queue="analytics.deadletters",vhost="/"})
+sum(rabbitmq_detailed_queue_messages{job="rabbitmq-detailed",queue="analytics.deadletters",vhost="/"} and on(instance,queue,vhost) topk by(queue,vhost) (1, timestamp(rabbitmq_detailed_queue_messages{job="rabbitmq-detailed",queue="analytics.deadletters",vhost="/"})))
 ```
 
 Dead-letter depth is a backlog gauge, not a count of all historical failures. `ProcessingDuration` measures the simulated processing delay; `AttemptDuration` measures completed processing attempts and is used for automatic calibration. Sampled outcomes are recorded before applying the retry budget, with separate labels for success, retry and failure.
@@ -905,7 +926,7 @@ Counters are cumulative for the lifetime of the analytics-service process; stati
 
 | Component | Volume suffix | Retention/configuration |
 | --- | --- | --- |
-| RabbitMQ | `rabbitmq-data` | Broker database and queues |
+| RabbitMQ | `rabbitmq-data` (classic), `rabbitmq-dev-1`, `rabbitmq-production-1` through `rabbitmq-production-3` | Broker database and queues |
 | Prometheus | `prometheus-data` | 15 days; up to 100,000 exemplars |
 | Tempo | `tempo-data` | 7 days, local trace storage |
 | Loki | `loki-data` | 7 days, filesystem storage |

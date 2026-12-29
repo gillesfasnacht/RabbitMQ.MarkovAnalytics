@@ -18,12 +18,12 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Observations
 
         private const string QueueSelector =
             """
-            {__name__=~"rabbitmq_detailed_queue_messages_ready|rabbitmq_detailed_queue_messages_unacked|rabbitmq_detailed_queue_consumers",job="rabbitmq-detailed",instance="rabbitmq:15692",queue="analytics.messages",vhost="/"}
+            {__name__=~"rabbitmq_detailed_queue_messages_ready|rabbitmq_detailed_queue_messages_unacked|rabbitmq_detailed_queue_consumers",job="rabbitmq-detailed",queue="analytics.messages",vhost="/"}
             """;
 
         private const string BrokerSelector =
             """
-            up{job="rabbitmq-detailed",instance="rabbitmq:15692"}
+            up{job="rabbitmq-detailed"}
             """;
 
         public async Task<IReadOnlyList<BacklogObservation>> CollectAsync(
@@ -64,6 +64,33 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Observations
             // 3. Index each series by its real sample timestamp.
             // ========================================================
 
+            // A leader change can split a window across several brokers. Never
+            // join measurements from different brokers, even at the same time.
+            var observations = new List<BacklogObservation>();
+            foreach (var group in queueSeries.GroupBy(Instance))
+            {
+                var matchingBroker = brokerSeries.Where(series => Instance(series) == group.Key).ToArray();
+                AppendObservations(group.ToArray(), matchingBroker, startTime, endTime, observations, cancellationToken);
+            }
+
+            observations.Sort((a, b) => a.Timestamp.CompareTo(b.Timestamp));
+            for (var i = 1; i < observations.Count; i++)
+            {
+                if (observations[i - 1].Timestamp == observations[i].Timestamp)
+                    throw new InvalidDataException("Multiple queue leaders at the same scrape timestamp.");
+            }
+            return observations.AsReadOnly();
+        }
+
+        private static string Instance(PrometheusMatrixSeries series) =>
+            series.Labels.TryGetValue("instance", out var value) ? value : string.Empty;
+
+        private static void AppendObservations(
+            IReadOnlyList<PrometheusMatrixSeries> queueSeries,
+            IReadOnlyList<PrometheusMatrixSeries> brokerSeries,
+            DateTimeOffset startTime, DateTimeOffset endTime,
+            List<BacklogObservation> observations, CancellationToken cancellationToken)
+        {
             var ready = ReadSeries(queueSeries, ReadyMetric, startTime, endTime);
             var unacked = ReadSeries(queueSeries, UnackedMetric, startTime, endTime);
             var consumers = ReadSeries(queueSeries, ConsumersMetric, startTime, endTime);
@@ -72,8 +99,6 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Observations
             // ========================================================
             // 4. Build synchronized backlog observations.
             // ========================================================
-
-            var observations = new List<BacklogObservation>();
 
             foreach (var brokerSample in brokerUp.OrderBy(sample => sample.Key))
             {
@@ -117,7 +142,6 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Observations
                 observations.Add(new BacklogObservation(Timestamp: timestamp, SystemMessages: systemMessages, ConsumerCount: (int)consumerCount));
             }
 
-            return observations.AsReadOnly();
         }
 
         private static Dictionary<DateTimeOffset, double> ReadSeries(
@@ -135,7 +159,7 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Observations
                 return measurements;
             }
 
-            // This provider targets one specific broker and queue.
+            // At most one series per metric, broker and queue.
             if (matchingSeries.Length > 1)
             {
                 throw new InvalidDataException($"Multiple Prometheus series found for {metricName}.");

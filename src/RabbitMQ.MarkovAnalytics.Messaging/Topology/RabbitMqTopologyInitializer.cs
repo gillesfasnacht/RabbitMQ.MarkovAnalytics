@@ -1,12 +1,39 @@
 ﻿using RabbitMQ.Client;
-using System;
-using System.Collections.Generic;
-using System.Text;
 
 namespace RabbitMQ.MarkovAnalytics.Messaging.Topology
 {
-    public sealed class RabbitMqTopologyInitializer: IRabbitMqTopologyInitializer
+    public sealed class RabbitMqTopologyInitializer : IRabbitMqTopologyInitializer
     {
+        private readonly int _quorumSize;
+
+        public RabbitMqTopologyInitializer(int quorumSize = 1)
+        {
+            if (quorumSize is not (0 or 1 or 3))
+                throw new ArgumentOutOfRangeException(nameof(quorumSize), "Use 0 (classic), 1 or 3.");
+            _quorumSize = quorumSize;
+        }
+
+        public Dictionary<string, object?> CreateQueueArguments(bool deadLetter)
+        {
+            var arguments = new Dictionary<string, object?>
+            {
+                ["x-queue-type"] = _quorumSize == 0 ? "classic" : "quorum"
+            };
+            if (_quorumSize > 0)
+                arguments["x-quorum-initial-group-size"] = _quorumSize;
+            if (deadLetter) return arguments;
+
+            arguments["x-dead-letter-exchange"] = RabbitMqTopology.DeadLetterExchange;
+            arguments["x-dead-letter-routing-key"] = RabbitMqTopology.DeadLetterRoutingKey;
+            if (_quorumSize > 0)
+            {
+                arguments["x-delivery-limit"] = 5;
+                arguments["x-dead-letter-strategy"] = "at-least-once";
+                arguments["x-overflow"] = "reject-publish";
+            }
+            return arguments;
+        }
+
         public async Task InitializeAsync(IChannel channel, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(channel);
@@ -27,10 +54,7 @@ namespace RabbitMQ.MarkovAnalytics.Messaging.Topology
                 durable: true,
                 exclusive: false,
                 autoDelete: false,
-                arguments: new Dictionary<string, object?>
-                {
-                    ["x-queue-type"] = "classic"
-                },
+                arguments: CreateQueueArguments(deadLetter: true),
                 cancellationToken: cancellationToken);
 
             // 3. Dead Letter Binding
@@ -57,14 +81,7 @@ namespace RabbitMQ.MarkovAnalytics.Messaging.Topology
                 durable: true,
                 exclusive: false,
                 autoDelete: false,
-                arguments: new Dictionary<string, object?>
-                {
-                    ["x-queue-type"] = "classic",
-
-                    ["x-dead-letter-exchange"] = RabbitMqTopology.DeadLetterExchange,
-
-                    ["x-dead-letter-routing-key"] = RabbitMqTopology.DeadLetterRoutingKey
-                },
+                arguments: CreateQueueArguments(deadLetter: false),
                 cancellationToken: cancellationToken);
 
             // 6. Main Binding

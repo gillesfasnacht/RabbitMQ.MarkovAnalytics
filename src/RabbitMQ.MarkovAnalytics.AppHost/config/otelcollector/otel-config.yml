@@ -16,8 +16,8 @@ receivers:
       scrape_configs:
         - job_name: 'rabbitmq'
           scrape_interval: 5s
-          static_configs:
-            - targets: ['rabbitmq:15692']
+          file_sd_configs:
+            - files: ['/etc/rabbitmq-targets.json']
   
 processors:
   transform/service_names:
