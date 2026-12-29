@@ -6,13 +6,16 @@ RabbitMQ.MarkovAnalytics explores how the behaviour of a message broker can be m
 
 The project combines three complementary levels of observability: **descriptive** (what is happening), **predictive** (what may happen under a given workload), and **evaluative** (how well the forecasts agree with subsequent observations). A dedicated analytics service calibrates retry-aware Markov and queueing models from live Prometheus telemetry, predicts both continuous-time and sampled backlog risk, records eligible forecasts, and validates them against historical RabbitMQ observations.
 
-> **Current milestone:** Live telemetry → automatic calibration → mathematical prediction → time-aligned forecast validation → statistical quality metrics → Grafana. The complete pipeline is implemented and has been exercised in the reference development environment. The next milestone is controlled, longer-running experimental evaluation under different workloads. This is an R&D laboratory, not an automatic scaling controller or a production capacity guarantee.
+> **Current milestone:** Live telemetry → automatic calibration → mathematical prediction → time-aligned forecast validation → statistical quality metrics → Grafana. The complete pipeline is implemented and has been exercised in the reference development environment. The laboratory now supports classic queues, single-member quorum queues and a three-node quorum cluster, with cluster-aware observation and client recovery. The next milestone is controlled, longer-running experimental evaluation across workloads and broker modes, followed by dedicated failover campaigns. This is an R&D laboratory, not an automatic scaling controller or a production capacity guarantee.
 
 ## Project status
 
 | Capability | Status |
 | --- | --- |
 | RabbitMQ producer, consumer, retry and dead-letter workflow | Implemented |
+| Classic, single-member quorum and three-node quorum modes | Implemented |
+| Cluster-aware client recovery, confirmed-publication retry and bounded duplicate handling | Implemented |
+| Multi-broker monitoring and leader-aware live/historical observations | Implemented |
 | Reproducible workload generation (constant/exponential distributions) | Implemented |
 | Aspire orchestration on Windows with WSL Containers | Validated in the development environment |
 | Persistent metrics, traces and logs; Grafana dashboards | Implemented |
@@ -131,12 +134,43 @@ aspire run
 | Mode | Brokers | Storage and availability |
 | --- | ---: | --- |
 | `dev` (default) | 1 | Single-member quorum queues without redundancy |
-| `production` | 3 | Three members per queue. Two must remain online. All containers share the same host. |
+| `production` | 3 | Three members per queue. A communicating majority of two members per queue is needed. All containers share the same host. |
 | `classic` | 1 | Classic queues on the original data volume |
+
+The corresponding internal `RabbitMQ:QuorumSize` values are `1`, `3` and `0`. AppHost sets this value for the producer and consumer; select the broker mode in AppHost rather than changing the client replica count independently. Quorum modes use RabbitMQ 4.3. The three-node mode uses the Aspire resources `rabbitmq`, `rabbitmq-2` and `rabbitmq-3`, stable Erlang node names, a shared Erlang cookie, static peer discovery and three persistent data volumes. Producer and consumer startup waits for broker health before declaring the topology.
 
 Stop Aspire before switching modes. Each mode uses separate volumes. Switching modes leaves existing messages on their original volumes and does not migrate them. Keep the generated `rabbitmq-erlang-cookie` stable when reusing the three-node cluster. To return to the configured default, run `Remove-Item Env:RabbitMQ__Mode` in the same PowerShell session.
 
+#### Three-node quorum architecture
+
+```mermaid
+flowchart LR
+    P[Producer] --> AMQP[AMQP connections]
+    C[Consumers] --> AMQP
+    AMQP --> N1[rabbitmq]
+    AMQP --> N2[rabbitmq-2]
+    AMQP --> N3[rabbitmq-3]
+    subgraph Cluster["RabbitMQ cluster — three nodes on WSLC"]
+        N1 <-->|Cluster peers| N2
+        N2 <-->|Cluster peers| N3
+        N3 <-->|Cluster peers| N1
+    end
+    N1 -.->|Detailed metrics| PROM[Prometheus]
+    N2 -.->|Detailed metrics| PROM
+    N3 -.->|Detailed metrics| PROM
+    PROM --> A[AnalyticsService]
+    PROM --> G[Grafana]
+```
+
+Both durable queues request an initial quorum group of three in `production` mode (one in `dev`). Each quorum queue has its own Raft group and elected leader, which may change independently. A client connection to a broker is not necessarily a connection to the queue leader. With three healthy, communicating members, a queue can tolerate the loss of one member; losing the majority prevents quorum progress until it is restored. Elections and connection recovery may temporarily interrupt operations.
+
+**Deployment boundary:** `production` is the configuration name, not a claim of production readiness. Three WSLC containers on one machine are useful for node-level failover experiments, but do not protect against a shared host, storage, network or power failure. Real multi-host high availability requires independently deployed members and separate failure domains.
+
+#### Messaging semantics and recovery
+
 In quorum mode the main queue uses at-least-once dead lettering, rejects new publishes on overflow and limits broker redeliveries to five. Application retries have their own budget.
+
+In the three-node mode, `RabbitMqRegistration` configures automatic connection and topology recovery with an endpoint resolver containing all three Aspire connection strings. This allows clients to reconnect to a reachable peer without relying permanently on their original broker. It does not guarantee uninterrupted publishing or processing during an election or loss of quorum.
 
 The producer and the consumer's retry publisher replay uncertain publications with the original payload and message ID. Each confirmation has a 15-second deadline. Transient failures allow up to 12 retries with exponential backoff from 250 ms to 5 seconds. Unroutable returns and protocol configuration errors surface immediately. The producer allows five seconds for an outstanding confirmation at shutdown. Pending publications are held in memory.
 
@@ -199,11 +233,11 @@ RabbitMQ.MarkovAnalytics/
 
 | Project | Responsibility |
 | --- | --- |
-| AppHost | Aspire orchestration, container configuration, health checks and volumes |
+| AppHost | Aspire orchestration, selectable RabbitMQ topology, container configuration, health checks, per-mode volumes and monitoring target discovery |
 | Producer | Generates synthetic messages at a configurable rate |
 | Consumer | Parallel message processing, outcome sampling, retries and acknowledgements |
 | Contracts | Shared messages, experiment settings and lifecycle contracts |
-| Messaging | RabbitMQ topology declarations and initialization |
+| Messaging | RabbitMQ topology declarations, cluster-aware client registration, confirmed-publication retry and process-local delivery history |
 | Statistics | Reproducible constant and exponential random sampling |
 | Engine | Pure C# analytical models, sampled forecast plans, validation and statistical scoring, independent of broker and telemetry infrastructure |
 | Observability | Prometheus instant and matrix query client, synchronized live/historical observations, calibration, pending forecasts, validation orchestration and telemetry |
@@ -383,6 +417,8 @@ flowchart TD
 | RabbitMQ detailed scrape health | Reject observations when the broker target is unavailable |
 | Four raw scrape timestamps | Verify the broker-state snapshot is synchronized and anchor the sampled forecast schedule |
 
+In three-node mode, `RabbitMqObservationQueries` selects the instance with the newest ready-message sample whose actual timestamp matches its broker's latest scrape timestamp. The same instance filter applies to the ready, unacknowledged, consumer-count and broker-health measurements and timestamps. The provider checks broker availability and timestamp synchronization; it does not add replica depths or mix measurements from different nodes. This also prevents a previous leader's retained samples from being mistaken for a fresh observation after a leader change.
+
 The application rates and sampled outcomes use a trailing **five-minute measurement window**. The broker gauges describe the latest samples available at the same evaluation time.
 
 `ModelCalibrationService` estimates the service rate as the reciprocal of the measured mean completed-attempt duration and estimates outcome probabilities from the observed counts:
@@ -418,7 +454,7 @@ Settings are located in [AnalyticsService/appsettings.json](src/RabbitMQ.MarkovA
 | `MaximumAttemptRateRelativeDifference` | 0.05 | Permitted relative difference between sampled and completed-attempt rates |
 | `MaxStateUpdates` | 250,000,000 | Numerical computation budget for finite-horizon prediction |
 
-The five-minute PromQL measurement window is currently defined in `RabbitMqObservationQueries`, rather than the service settings. The service assumes a single experiment and the main queue `analytics.messages` in vhost `/`. Changing the broker topology also requires updating the query selectors.
+The five-minute PromQL measurement window is currently defined in `RabbitMqObservationQueries`, rather than the service settings. The service assumes a single experiment and the main queue `analytics.messages` in vhost `/`. The implemented broker modes use these same queue and vhost selectors without hard-coding a broker instance. Changing the queue or vhost names requires updating the selectors.
 
 ### Prediction publication and availability
 
@@ -486,7 +522,7 @@ flowchart TD
 
 - `PendingBacklogForecastRegistry` holds up to **256** outstanding forecasts in the current service configuration. The registry is in memory; pending forecasts are not recovered after a process restart.
 - `PredictionValidationWorker` checks for due forecasts approximately every **10 seconds**. The registry waits for the forecast horizon plus a **10-second ingestion grace period**. The validation service processes up to **32** due forecasts per batch; transient historical collection errors can be retried until the configured five-minute validation delay expires.
-- `RabbitMqHistoricalObservationProvider` reads raw timestamped matrix samples from Prometheus for the ready and unacknowledged counts, consumer count and broker scrape health. It combines only measurements with the same actual scrape timestamp. Failed or missing scrapes do not become zero-valued observations.
+- `RabbitMqHistoricalObservationProvider` reads raw timestamped matrix samples from Prometheus for the ready and unacknowledged counts, consumer count and broker scrape health. It combines only measurements with the same actual scrape timestamp. Historical samples are grouped by broker instance and exact scrape timestamp. Complete observations from different leader instances can then be merged in chronological order; conflicting observations at the same timestamp are rejected. Failed or missing scrapes do not become zero-valued observations. A leader change can still shift the actual scrape phase, which may invalidate a previously planned forecast rather than yield an artificial no-hit result.
 - `SampledBacklogPredictionValidator` requires an exact match to the expected future timestamps, complete observation coverage and an unchanged observed consumer count. No interpolation or nearest-timestamp substitution is used. Even an observed hit is excluded when the observation schedule is incomplete, avoiding asymmetric treatment of missing data.
 - The observed waiting queue uses the same model definition, $Q=\max(\mathrm{ready}+\mathrm{unacked}-c,0)$, at each matched timestamp. The result is `ObservedHit` if any matched observation has $Q\ge q$; otherwise it is `NoHitObserved`.
 
@@ -545,6 +581,28 @@ One observed Grafana snapshot during development, with a threshold of 20, horizo
 
 This live snapshot confirms that the validation results were fully covered and the exported score agreed with the independent PromQL recomputation to the displayed precision. It does not establish that the model is calibrated: zero hits in 15 forecasts with a low predicted probability is compatible with ordinary sampling variation.
 
+### Initial statistical pilot (before the three-node quorum change)
+
+A subsequent Grafana snapshot with the nominal workload, sampled validation, threshold 20 and horizon 30 seconds displayed the following session statistics:
+
+| Metric | Recorded value |
+| --- | ---: |
+| Completed / scorable forecasts | 110 / 110 |
+| Excluded forecasts | 0 |
+| Pending forecasts | 1 |
+| Observed hits | 5 |
+| Expected hits | 2.750 |
+| Mean predicted probability | 2.50% |
+| Observed hit frequency | 4.55% |
+| Calibration bias | −2.05 percentage points |
+| Expected calibration error | 2.05% |
+| Brier score | 0.043752 |
+| Never-hit reference Brier score (5/110) | ≈ 0.045455 |
+| Relative Brier skill versus never-hit reference | ≈ +3.75% |
+| Brier reconciliation error (display precision) | 0.00000000 |
+
+All populated probability bins shown in the pilot were in the 0–10% range. The model underestimated the aggregate observed event frequency in the displayed session, while slightly improving on the never-hit reference. This is encouraging operational evidence, not a demonstration of statistically significant predictive skill: five hits, a narrow probability range and potentially dependent observations are insufficient for a general calibration claim. The earlier capture predates the quorum implementation and must not be used as a controlled classic-versus-quorum benchmark.
+
 ## Getting started
 
 ### Prerequisites and reference environment
@@ -554,6 +612,7 @@ This live snapshot confirms that the validation results were fully covered and t
 | .NET | `net10.0` application target; compatible .NET SDK |
 | Aspire Hosting packages | 17.0.2 |
 | WSL Containers | 3.0.5.0 (reference environment) |
+| RabbitMQ | 4.3 in quorum modes; Aspire default image in classic mode |
 | OpenTelemetry Collector Contrib | 0.161.0 |
 | Prometheus | 3.13.5 |
 | Grafana | 13.2.5 |
@@ -604,6 +663,8 @@ Alternatively, select the AppHost startup project in Visual Studio and press F5.
 
 Alternatively, run `aspire run` from the repository root using the committed `aspire.config.json`, which points to `src/RabbitMQ.MarkovAnalytics.AppHost/RabbitMQ.MarkovAnalytics.AppHost.csproj`.
 
+To run the same workload in a different broker mode, stop the AppHost first, set `$env:RabbitMQ__Mode = 'classic'`, `'dev'` or `'production'`, then start it again. Keep the mode-specific broker data and Erlang cookie intact when resuming an existing cluster.
+
 Allow the analytics worker's five-minute warmup to finish and sufficient telemetry samples to accumulate before expecting valid predictive metrics. Validation counts appear after the first forecast horizon and ingestion grace period have elapsed; score gauges appear only once at least one forecast is scorable.
 
 ### Default workload
@@ -628,6 +689,24 @@ To investigate other retry scenarios, edit the `Experiment.Consumer` section of 
 ## Observability and monitoring
 
 The producer, consumer and analytics service publish application, predictive and forecast-validation metrics through `System.Diagnostics.Metrics` and OpenTelemetry. The Collector forwards application telemetry to Aspire, Prometheus, Tempo and Loki. Prometheus also scrapes RabbitMQ directly, including queue-level metrics via `/metrics/detailed`; the Collector separately scrapes global broker metrics. Filter queries by the intended scrape job to avoid mixing those paths.
+
+AppHost mounts a broker target-list file appropriate to the selected mode. Prometheus discovers the detailed queue-metric targets from that file, and the Collector uses the corresponding list for broker metrics. The single-node configurations target `rabbitmq:15692`; the three-node configuration adds `rabbitmq-2:15692` and `rabbitmq-3:15692`. The detailed scrape job retains its five-second interval. Each scraped broker has a separate `instance` label. The analytical model must observe the logical main queue, not the sum of its replicated copies.
+
+Check discovery and collection in Prometheus:
+
+```promql
+up{job="rabbitmq-detailed"}
+```
+
+Expect one target in `classic` or `dev`, and three in `production` when all brokers are healthy. A value of 1 reports successful scraping, not quorum membership or Raft health.
+
+```promql
+timestamp(rabbitmq_detailed_queue_messages_ready{
+  job="rabbitmq-detailed",queue="analytics.messages",vhost="/"
+})
+```
+
+Inspect the instance labels and scrape timestamps during a broker restart or leader election. Use the stricter synchronized snapshot in the analytics provider for calibration.
 
 ### Local services
 
@@ -655,7 +734,7 @@ Grafana data sources and dashboards are provisioned from `src/RabbitMQ.MarkovAna
 - **RabbitMQ — Markov Model Validation** — [27-panel validation dashboard](src/RabbitMQ.MarkovAnalytics.AppHost/config/grafana/dashboard/rabbitmq-markov-validation.json): validation coverage and status, Brier score, predicted versus observed frequencies, rolling performance, score reconciliation and calibration-bin comparisons.
 - **OpenTelemetry Collector**, **ASP.NET Core**, **ASP.NET Core Endpoint**, and **ASP.NET Core Logs** dashboards.
 
-The three project-specific dashboards contain **93 panels** and are complementary: descriptive monitoring, predictive analytics and statistical forecast validation. The community RabbitMQ Overview dashboard adds broker-level health monitoring. All three project-specific dashboards use Grafana's native V2 resource format and are individually mounted by AppHost at startup.
+The three project-specific dashboards contain **93 panels** and are complementary: descriptive monitoring, predictive analytics and statistical forecast validation. The community RabbitMQ Overview dashboard adds broker-level health monitoring. The descriptive and predictive dashboard queries now select the newest queue gauge per `(queue, vhost)` instead of pinning measurements to a single broker instance; queue event-rate queries aggregate per-instance rates. The Little's law comparison uses a five-second subquery step for its selected broker gauge. The validation dashboard continues to use the analytics-service's cohort metrics. Node transitions can still cause transient discontinuities, missing series or rate-window artifacts; compare broker and application telemetry during failover. Dashboard gauge selection is intended for visualization and is not a substitute for the analytics provider's stricter synchronized observation checks. All three project-specific dashboards use Grafana's native V2 resource format and are individually mounted by AppHost at startup.
 
 The predictive dashboard contains four sections:
 
@@ -737,7 +816,7 @@ sum(rabbitmq_detailed_queue_consumers{job="rabbitmq-detailed",queue="analytics.m
 sum(rabbitmq_detailed_queue_messages{job="rabbitmq-detailed",queue="analytics.deadletters",vhost="/"} and on(instance,queue,vhost) topk by(queue,vhost) (1, timestamp(rabbitmq_detailed_queue_messages{job="rabbitmq-detailed",queue="analytics.deadletters",vhost="/"})))
 ```
 
-Dead-letter depth is a backlog gauge, not a count of all historical failures. `ProcessingDuration` measures the simulated processing delay; `AttemptDuration` measures completed processing attempts and is used for automatic calibration. Sampled outcomes are recorded before applying the retry budget, with separate labels for success, retry and failure.
+The three queue-gauge examples above mirror the cluster-aware dashboard pattern: select the newest sample per logical queue, then aggregate the selected series rather than summing all broker instances. For health-sensitive model inputs, use the synchronized observation logic described earlier. Dead-letter depth is a backlog gauge, not a count of all historical failures. `ProcessingDuration` measures the simulated processing delay; `AttemptDuration` measures completed processing attempts and is used for automatic calibration. Sampled outcomes are recorded before applying the retry budget, with separate labels for success, retry and failure.
 
 **Mean completed-attempt duration (ms)**
 
@@ -943,7 +1022,7 @@ wslc volume ls
 Invoke-RestMethod 'http://localhost:3000/api/health'
 ```
 
-The Aspire health checks and resource logs provide further diagnostics. RabbitMQ credentials and stored broker state can persist across restarts through the data volume. Changing initialization parameters alone may not change credentials already stored in that volume.
+The Aspire health checks and resource logs provide further diagnostics. In `production` mode, check the cluster membership and queue replica status from a running broker (use the actual container name displayed by `wslc ps -a`). A healthy scrape or management endpoint alone is not evidence that a queue has a functioning majority. RabbitMQ credentials and stored broker state can persist across restarts through the data volume. Changing initialization parameters alone may not change credentials already stored in that volume.
 
 Preserve the volumes to retain experiment messages and historical telemetry. A command such as `wslc volume prune --all --force` removes **all unused named and anonymous volumes**, potentially including data belonging to other projects. Do not use global pruning as a routine restart step.
 
@@ -976,8 +1055,11 @@ The solution uses xUnit v3 and Microsoft.Testing.Platform, configured in `global
 | Historical validation | Exact timestamps, complete coverage, consumer-count changes, exclusion handling and sampled scoring |
 | Validation statistics | Brier score, calibration bins, bias and cohort separation |
 | Validation telemetry | MeterListener checks for counters, gauges, undefined scores, statuses, calibration bins and pending counts |
+| Broker topology (`RabbitMqTopologyTests`) | Classic and quorum declarations, replica counts, main-queue dead-letter settings and unsupported quorum sizes |
+| Recovery helpers (`RecoveryTests`) | Concurrent duplicate delivery coordination, bounded history eviction, transport-only publication retries and cancellation during backoff |
+| Cluster-aware historical observations | Timestamp and instance synchronization, merging observations across broker instances and rejection of inconsistent samples |
 
-These tests verify the implementations and the observation-to-validation pipeline. Live development runs also verified metric export, dashboard rendering and score reconciliation. Neither unit tests nor short live runs substitute for broker integration tests, throughput benchmarks or sufficiently large statistical calibration experiments.
+These tests verify the implementations and the observation-to-validation pipeline. Live development runs also verified metric export, dashboard rendering and score reconciliation. Neither unit tests nor short live runs substitute for broker integration tests, throughput benchmarks or sufficiently large statistical calibration experiments. A live validation campaign of the quorum configuration has also been reported by the project owner. Detailed run logs and timings are not included here; the presence of the new automated tests is documented from the committed source.
 
 ## Model assumptions and limitations
 
@@ -985,6 +1067,7 @@ These tests verify the implementations and the observation-to-validation pipelin
 - Retry outcomes are treated as independent, with a fixed probability distribution and a bounded retry policy. Technical requeues, duplicate deliveries, correlated failures and non-atomic retry publication/acknowledgement are not explicitly modelled.
 - Using retry-amplified offered load as a constant M/M/c arrival rate is an approximation: feedback retries need not form an independent Poisson stream. In overload, the offered-work deficit is not necessarily the actual queue-growth rate.
 - Stationary statistics are unavailable at or above saturation. Finite-horizon predictions still describe the assumed model, not a guaranteed future broker state.
+- The current M/M/c and lifecycle models do not explicitly represent Raft replication, leader elections, queue unavailability, connection recovery or common-host failures. Their effects may change measured capacity and service-time distributions. A forecast derived under a healthy cluster regime must not be interpreted as a prediction of failover behaviour.
 - The lifecycle model's dead-letter probability represents a terminal application outcome; actual broker routing and persistence must be observed separately.
 - Live calibration estimates average parameters over five minutes, not instantaneous service capacity. Changes in traffic, correlated outcomes and measurement/export delays can reduce predictive accuracy. The observed queue state includes unacknowledged messages, which may not map exactly to servers actively processing work.
 - The sampled validator scores a backlog proxy at exact scraped timestamps; it cannot detect crossings between scrapes or prove that continuous-time risk forecasts are calibrated. Clock/scrape changes, incomplete data and consumer changes can exclude forecasts, potentially creating selection bias. The numerical truncation bound is not a statistical confidence bound.
@@ -994,7 +1077,7 @@ These tests verify the implementations and the observation-to-validation pipelin
 
 ## Experimental evaluation plan
 
-The next stage is to assess the model against controlled workloads rather than add more mathematical metrics immediately. In all initial scenarios, retain six consumers, the current exponential workload settings, the same retry/failure probabilities, a backlog threshold of 20 and a 30-second horizon. Change only `Experiment.Producer.MessagesPerSecond` in the producer's configuration.
+The next stage is to assess the model against controlled workloads rather than add more mathematical metrics immediately. In all initial scenarios, retain six consumers, the current exponential workload settings, the same retry/failure probabilities, a backlog threshold of 20 and a 30-second horizon. Within each healthy broker-mode campaign, change only `Experiment.Producer.MessagesPerSecond` in the producer's configuration. Retain the same random seed (42), prefetch (1), retry budget (3), 5-second scrape interval and analytics cadence.
 
 | Proposed scenario | Producer target | Purpose |
 | --- | ---: | --- |
@@ -1004,6 +1087,28 @@ The next stage is to assess the model against controlled workloads rather than a
 | D — near saturation | 215 msg/s | Investigate higher risk, subject to measured capacity and queue growth |
 
 These rates are proposed experimental inputs, not measured safe-throughput thresholds. Begin with the nominal reference for approximately one hour after warmup (around 120 forecast windows at the default cadence); extend and repeat campaigns to obtain enough scored forecasts and observed events. Keep runs identifiable by configuration, start/end timestamps and process instance. Preserve telemetry, change one factor at a time, and monitor queue growth, capacity, scorable fraction, exclusions, expected versus observed hits and Brier score. Stop or reduce the load if the queue grows persistently or the environment becomes unstable.
+
+### Phase 1 — Healthy-mode comparison
+
+Run scenario B at the same commit and with identical application configuration in each mode: `classic`, `dev` and `production`. Confirm actual throughput, completed-attempt duration and outcome probabilities instead of assuming they are identical. Use fresh or clearly identified analytics-service sessions, record explicit UTC boundaries, preserve the telemetry and repeat with different random seeds. Run the other load levels once the nominal comparison is established.
+
+| Comparison | Purpose |
+| --- | --- |
+| Classic vs single-member quorum | Measure differences associated with queue type |
+| Single-member vs three-member quorum | Measure differences associated with replication on the reference host |
+| Repeated runs within each mode | Estimate variability of the observed workload and predictive scores |
+
+For each run, record the number of registered consumers, producer and completed-attempt rates, measured service rate, queue state, utilization, predicted risks, expected and observed hits, Brier score and reference, calibration bias, ECE, bin counts and scorable fraction. Report exclusions and their causes, and compare the same forecast cohort. Session counters reset on process restart; do not merge counters from different sessions blindly. A low Brier score alone can be misleading for rare events; include a baseline and event counts. Larger samples with wider probability coverage and an analysis accounting for temporal dependence are needed for statistically defensible conclusions.
+
+### Phase 2 — Separate failover campaigns
+
+After recording the healthy three-node baseline, exercise controlled, reversible node interruptions in the isolated laboratory. Observe queue membership, the leader of each queue, recovery of producers and consumers, confirmation retries and redeliveries, duplicate handling, throughput, backlog and the time until a synchronized prediction becomes available again. Keep one-member loss experiments separate from loss-of-majority experiments and verify recovery after restoring the affected members. Record transient invalid predictions, missing telemetry and forecast exclusion statuses rather than treating missing samples as zero backlog.
+
+Do not mix outage-transition windows with the healthy-regime calibration scores without identifying them explicitly. A failover can change the scrape phase or consumer count; the sampled validator may exclude that window. Measure availability and recovery separately from forecast calibration.
+
+### Future extension — availability-aware Markov model
+
+A possible research extension is a separate continuous-time Markov chain for the number of healthy, communicating quorum members (3, 2, 1 or 0) combined with broker leader/recovery state and the queueing model. In three-member mode, states with at least two communicating members can support quorum progress once a leader is available; states with fewer cannot. Estimating failure and recovery rates requires dedicated observations and attention to correlated host failures. This extension is **not implemented** and must not be confused with the current backlog or message-lifecycle probabilities.
 
 ## Roadmap
 
@@ -1023,6 +1128,12 @@ These rates are proposed experimental inputs, not measured safe-throughput thres
 - [x] Register prospective forecasts and retrieve raw historical observations for exact-timestamp sampled validation.
 - [x] Compute Brier score, calibration bias, ECE and bin statistics for separate cohorts; exclude incomplete or unavailable forecasts.
 - [x] Export 17 validation metric families through OpenTelemetry and provision the 27-panel Model Validation dashboard.
+- [x] Add classic, single-member quorum and three-node quorum modes with per-mode storage.
+- [x] Add multi-endpoint client recovery, confirmed-publication retry and bounded delivery history.
+- [x] Make broker discovery, queue dashboards and live/historical observations cluster-aware.
+- [ ] Repeat controlled nominal workloads across all three broker modes and quantify replication overhead.
+- [ ] Measure failover, recovery and forecast eligibility in separate quorum interruption campaigns.
+- [ ] Investigate an availability-aware Markov model integrating quorum health and recovery.
 - [ ] Run controlled, longer-duration experiments over different workloads, seeds, consumer counts and processing distributions.
 - [ ] Evaluate probability calibration and Brier score over many comparable forecast windows, accounting for event rarity, dependence, overlapping observations and sampling limitations.
 - [ ] Compare alternative workload, feedback and service-time models; evaluate uncertainty and predictive accuracy.
@@ -1032,6 +1143,8 @@ These rates are proposed experimental inputs, not measured safe-throughput thres
 
 - [Aspire](https://aspire.dev/)
 - [RabbitMQ documentation](https://www.rabbitmq.com/docs/)
+- [RabbitMQ quorum queues](https://www.rabbitmq.com/docs/quorum-queues)
+- [RabbitMQ clustering](https://www.rabbitmq.com/docs/clustering)
 - [RabbitMQ Prometheus monitoring](https://www.rabbitmq.com/docs/prometheus)
 - [OpenTelemetry](https://opentelemetry.io/docs/)
 - [Prometheus](https://prometheus.io/docs/)
