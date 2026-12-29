@@ -17,11 +17,11 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
         IConnection connection,
         IRabbitMqTopologyInitializer topologyInitializer,
         IOptions<ExperimentOptions> options,
+        DeliveryHistory history,
         ConsumerMetrics metrics,
         ILogger<ConsumerWorker> logger) : BackgroundService
     {
         private readonly ExperimentOptions _options = options.Value;
-        private readonly DeliveryHistory _history = new();
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
@@ -51,7 +51,9 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
             var durationSampler = new DistributionSampler(seed);
             var outcomeSampler = new ProcessingOutcomeSampler(unchecked(seed + 1));
 
-            await using var channel = await connection.CreateChannelAsync(cancellationToken: stoppingToken);
+            ushort concurrency = Math.Min((ushort)8, _options.Consumer.PrefetchCount);
+            await using var channel = await connection.CreateChannelAsync(
+                new CreateChannelOptions(false, false, consumerDispatchConcurrency: concurrency), stoppingToken);
 
             var publisherOptions = new CreateChannelOptions(
                 publisherConfirmationsEnabled: true,
@@ -67,20 +69,30 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
             using var drain = new CancellationTokenSource();
             using var registration = stoppingToken.Register(() => drain.CancelAfter(TimeSpan.FromSeconds(5)));
-            var gate = new SemaphoreSlim(1, 1);
+            var callbacks = new SemaphoreSlim(concurrency, concurrency);
+            var processing = new SemaphoreSlim(1, 1);
+            var acknowledgements = new SemaphoreSlim(1, 1);
             var consumer = new AsyncEventingBasicConsumer(channel);
 
             consumer.ReceivedAsync += async (_, delivery) =>
             {
                 // Leave queued deliveries unacknowledged for RabbitMQ to requeue on close.
-                await gate.WaitAsync();
+                await callbacks.WaitAsync();
+                await processing.WaitAsync();
+                bool released = false;
+                void ReleaseProcessing()
+                {
+                    if (released) return;
+                    released = true;
+                    processing.Release();
+                }
                 try
                 {
                     if (stoppingToken.IsCancellationRequested)
                         return;
 
                     await ProcessMessageAsync(channel, retryChannel, delivery, consumerName,
-                        durationSampler, outcomeSampler, stoppingToken, drain.Token);
+                        durationSampler, outcomeSampler, ReleaseProcessing, acknowledgements, stoppingToken, drain.Token);
                 }
                 catch (AlreadyClosedException ex) when (RabbitMqShutdown.IsExpected(ex, stoppingToken))
                 {
@@ -92,7 +104,8 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
                 }
                 finally
                 {
-                    gate.Release();
+                    ReleaseProcessing();
+                    callbacks.Release();
                 }
             };
 
@@ -115,9 +128,10 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
             try
             {
-                // Finish the active delivery before cancelling the subscription or disposing either channel.
-                await gate.WaitAsync(drain.Token);
-                gate.Release();
+                // Drain both processing and pending durable acknowledgements.
+                for (int i = 0; i < concurrency; i++)
+                    await callbacks.WaitAsync(drain.Token);
+                callbacks.Release(concurrency);
 
                 if (channel.IsOpen)
                 {
@@ -143,9 +157,27 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
             string consumerName,
             DistributionSampler durationSampler,
             ProcessingOutcomeSampler outcomeSampler,
+            Action releaseProcessing,
+            SemaphoreSlim acknowledgements,
             CancellationToken stoppingToken,
             CancellationToken cancellationToken)
         {
+            async ValueTask SettleAsync(bool ack, bool requeue = false)
+            {
+                await acknowledgements.WaitAsync(cancellationToken);
+                try
+                {
+                    if (ack)
+                        await channel.BasicAckAsync(delivery.DeliveryTag, false, cancellationToken);
+                    else
+                        await channel.BasicNackAsync(delivery.DeliveryTag, false, requeue, cancellationToken);
+                }
+                finally
+                {
+                    acknowledgements.Release();
+                }
+            }
+
             long attemptStart = Stopwatch.GetTimestamp();
 
             bool attemptCompleted = false;
@@ -162,21 +194,22 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
                 if (message is null || message.MessageId == Guid.Empty || message.Attempt < 1)
                 {
                     logger.LogError("Invalid message identity or attempt in {ConsumerName}.", consumerName);
-                    await channel.BasicNackAsync(
-                        deliveryTag: delivery.DeliveryTag,
-                        multiple: false,
-                        requeue: false,
-                        cancellationToken: cancellationToken);
+                    await SettleAsync(ack: false, requeue: false);
 
                     metrics.RejectedMessages.Add(1);
 
                     return;
                 }
 
-                if (!await _history.TryBeginAsync(message.MessageId, message.Attempt, cancellationToken))
+                var decision = await history.BeginAsync(message.MessageId, message.Attempt, cancellationToken);
+                if (decision != DeliveryDecision.Process)
                 {
                     logger.LogInformation("Duplicate {MessageId} attempt {Attempt} skipped.", message.MessageId, message.Attempt);
-                    await channel.BasicAckAsync(delivery.DeliveryTag, false, cancellationToken);
+                    // A lost nack must still route the original delivery to the dead-letter exchange.
+                    if (decision == DeliveryDecision.Reject && delivery.Redelivered)
+                        await SettleAsync(ack: false);
+                    else
+                        await SettleAsync(ack: true);
                     return;
                 }
                 owned = message;
@@ -200,48 +233,31 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
                 metrics.RecordSampledOutcome(outcome);
 
-                switch (outcome)
+                bool retry = outcome == ProcessingOutcome.Retry && message.Attempt <= _options.Consumer.MaxRetries;
+                bool reject = outcome != ProcessingOutcome.Success && !retry;
+                if (retry)
+                    await PublishRetryAsync(retryChannel, message, cancellationToken);
+
+                var saved = history.CompleteAsync(message.MessageId, message.Attempt, reject);
+                // Only persistence can overlap the next simulated processing operation.
+                releaseProcessing();
+                await saved;
+                processed = true;
+                if (reject)
                 {
-                    case ProcessingOutcome.Success:
-
-                        // A lost acknowledgement must not repeat a completed operation.
-                        processed = true;
-                        await channel.BasicAckAsync(deliveryTag: delivery.DeliveryTag, multiple: false, cancellationToken: cancellationToken);
-
+                    await SettleAsync(ack: false);
+                    metrics.RejectedMessages.Add(1);
+                }
+                else
+                {
+                    await SettleAsync(ack: true);
+                    if (retry)
+                        metrics.RetriedMessages.Add(1);
+                    else
+                    {
                         metrics.AcknowledgedMessages.Add(1);
                         metrics.EndToEndDuration.Record((DateTimeOffset.UtcNow - message.CreatedAtUtc).TotalMilliseconds);
-
-                        break;
-
-                    case ProcessingOutcome.Retry when message.Attempt <= _options.Consumer.MaxRetries:
-
-                        await PublishRetryAsync(
-                            retryChannel,
-                            message,
-                            cancellationToken);
-
-                        processed = true;
-                        await channel.BasicAckAsync(
-                            deliveryTag: delivery.DeliveryTag,
-                            multiple: false,
-                            cancellationToken: cancellationToken);
-
-                        metrics.RetriedMessages.Add(1);
-
-                        break;
-
-                    default:
-
-                        await channel.BasicNackAsync(
-                            deliveryTag: delivery.DeliveryTag,
-                            multiple: false,
-                            requeue: false,
-                            cancellationToken: cancellationToken);
-
-                        metrics.RejectedMessages.Add(1);
-                        processed = true;
-
-                        break;
+                    }
                 }
 
                 attemptCompleted = true;
@@ -257,11 +273,7 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
                 logger.LogError(exception, "Invalid message received by {ConsumerName}.", consumerName);
 
-                await channel.BasicNackAsync(
-                    deliveryTag: delivery.DeliveryTag,
-                    multiple: false,
-                    requeue: false,
-                    cancellationToken: cancellationToken);
+                await SettleAsync(ack: false, requeue: false);
 
                 metrics.RejectedMessages.Add(1);
             }
@@ -277,18 +289,15 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
                 if (channel.IsOpen)
                 {
-                    await channel.BasicNackAsync(
-                        deliveryTag: delivery.DeliveryTag,
-                        multiple: false,
-                        requeue: true,
-                        cancellationToken: cancellationToken);
+                    await SettleAsync(ack: false, requeue: true);
                 }
             }
             finally
             {
                 if (owned is not null)
                 {
-                    _history.Finish(owned.MessageId, owned.Attempt, processed);
+                    if (!processed)
+                        history.Abandon(owned.MessageId, owned.Attempt);
                     if (processed)
                         logger.LogDebug("Processed {MessageId} attempt {Attempt}", owned.MessageId, owned.Attempt);
                 }

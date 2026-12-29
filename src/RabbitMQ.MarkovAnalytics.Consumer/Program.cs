@@ -1,5 +1,6 @@
 using RabbitMQ.MarkovAnalytics.Contracts.Configuration;
 using RabbitMQ.MarkovAnalytics.Consumer;
+using RabbitMQ.MarkovAnalytics.Messaging;
 using RabbitMQ.MarkovAnalytics.Messaging.Topology;
 
 var builder = Host.CreateApplicationBuilder(args);
@@ -43,6 +44,9 @@ builder.Services
     .ValidateOnStart();
 
 builder.Services.AddSingleton<ConsumerMetrics>();
+builder.Services.AddSingleton(_ => new DeliveryHistory(builder.Configuration["Inbox:Path"] ??
+    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "RabbitMQ.MarkovAnalytics", "standalone-inbox.sqlite")));
 
 builder.Services.AddOpenTelemetry()
     .WithMetrics(metrics =>

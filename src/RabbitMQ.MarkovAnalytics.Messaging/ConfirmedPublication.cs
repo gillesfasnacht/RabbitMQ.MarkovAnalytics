@@ -7,7 +7,7 @@ public static class ConfirmedPublication
 {
     // The client restores the channel. Only the application can replay an uncertain publish.
     public static async Task SendAsync(Func<CancellationToken, ValueTask> publish,
-        Action<Exception, TimeSpan> onRetry, CancellationToken cancellationToken)
+        Action<Exception, TimeSpan> onRetry, CancellationToken cancellationToken, int? maxRetries = 12)
     {
         for (int retry = 0; ; retry++)
         {
@@ -19,10 +19,10 @@ public static class ConfirmedPublication
                 await publish(timeout.Token);
                 return;
             }
-            catch (Exception ex) when (retry < 12 && !cancellationToken.IsCancellationRequested &&
+            catch (Exception ex) when ((maxRetries is null || retry < maxRetries) && !cancellationToken.IsCancellationRequested &&
                 (IsTransient(ex) || ex is OperationCanceledException && timeout.IsCancellationRequested))
             {
-                var delay = TimeSpan.FromMilliseconds(Math.Min(5000, 250 << retry));
+                var delay = TimeSpan.FromMilliseconds(retry >= 5 ? 5000 : 250 << retry);
                 onRetry(ex, delay);
                 await Task.Delay(delay, cancellationToken);
             }
@@ -33,7 +33,7 @@ public static class ConfirmedPublication
     {
         OperationInterruptedException interrupted => interrupted.ShutdownReason?.ReplyCode is 0 or 320,
         PublishException publication => !publication.IsReturn,
-        IOException or SocketException or TimeoutException => true,
+        IOException or SocketException or TimeoutException or System.Threading.Channels.ChannelClosedException => true,
         _ => false
     };
 }

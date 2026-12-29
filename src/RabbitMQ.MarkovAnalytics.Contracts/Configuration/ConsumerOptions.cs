@@ -11,7 +11,7 @@ namespace RabbitMQ.MarkovAnalytics.Contracts.Configuration
 
         public DistributionType ProcessingDistribution { get; set; } = DistributionType.Exponential;
 
-        public ushort PrefetchCount { get; set; } = 1;
+        public ushort PrefetchCount { get; set; } = 12;
 
         public double RetryProbability { get; set; } = 0.0;
 

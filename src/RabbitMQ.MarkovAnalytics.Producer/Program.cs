@@ -11,6 +11,8 @@ builder.AddAnalyticsRabbitMQ();
 builder.Services
     .AddOptions<ExperimentOptions>()
     .BindConfiguration(ExperimentOptions.SectionName)
+    .Validate(options => options.Producer.MaxInFlight is >= 1 and <= 256,
+        "MaxInFlight must be between 1 and 256.")
     .Validate(
         options =>
             double.IsFinite(options.Producer.MessagesPerSecond)
@@ -23,6 +25,9 @@ builder.Services
     .ValidateOnStart();
 
 builder.Services.AddSingleton<ProducerMetrics>();
+builder.Services.AddSingleton(_ => new SqliteOutbox(builder.Configuration["Outbox:Path"] ??
+    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "RabbitMQ.MarkovAnalytics", "standalone.sqlite")));
 
 builder.Services.AddOpenTelemetry()
     .WithMetrics(metrics =>

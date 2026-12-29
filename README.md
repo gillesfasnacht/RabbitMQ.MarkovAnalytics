@@ -172,9 +172,19 @@ In quorum mode the main queue uses at-least-once dead lettering, rejects new pub
 
 In the three-node mode, `RabbitMqRegistration` configures automatic connection and topology recovery with an endpoint resolver containing all three Aspire connection strings. This allows clients to reconnect to a reachable peer without relying permanently on their original broker. It does not guarantee uninterrupted publishing or processing during an election or loss of quorum.
 
-The producer and the consumer's retry publisher replay uncertain publications with the original payload and message ID. Each confirmation has a 15-second deadline. Transient failures allow up to 12 retries with exponential backoff from 250 ms to 5 seconds. Unroutable returns and protocol configuration errors surface immediately. The producer allows five seconds for an outstanding confirmation at shutdown. Pending publications are held in memory.
+The producer commits each payload and ID to a SQLite outbox before publishing. It deletes the row only after a positive broker confirmation. At startup it drains pending rows with their original experiment IDs, sequence numbers and payloads before generating new arrivals. A crash between confirmation and deletion can cause redelivery. This provides at-least-once delivery while the database survives.
 
-The six workers share a process-local history of the last 100,000 completed (message ID, attempt) pairs. Concurrent duplicates wait for the original attempt. A later business retry has a new attempt number and remains eligible. Restarts, separate consumer processes and eviction can allow duplicate processing. Use durable idempotency records for external side effects.
+Aspire uses a separate database per volume prefix and broker mode under the user's local application data directory in `RabbitMQ.MarkovAnalytics`. A standalone producer defaults to `standalone.sqlite` in that directory. Override `Outbox__Path` with an absolute path on persistent local storage. Use a separate file per producer and destination. SQLite uses exclusive locking, WAL and full synchronization. Preserve the database and its sidecar files when moving data.
+
+Each confirmation has a 15-second deadline. The producer keeps retrying transient publication failures with exponential backoff from 250 ms to 5 seconds. Once the window fills, new arrivals pause. The consumer's retry publisher retains its 12-retry limit. Unroutable returns, configuration errors and storage failures surface immediately. The producer allows five seconds for pending confirmations at shutdown and leaves outstanding rows on disk.
+
+The six workers share a SQLite inbox containing the last 100,000 completed (message ID, attempt) pairs. The consumer restores this history before subscribing. Concurrent duplicates wait for the original attempt. A later business retry has a new attempt number and remains eligible. The consumer commits its decision before acknowledging or rejecting the delivery. For a retry, it first waits for confirmation of the next publication. Interrupted attempts without a committed decision remain eligible for processing.
+
+The inbox groups up to 64 decisions per transaction. When fewer than eight decisions are waiting, the writer allows 32 ms for more to arrive. SQLite uses WAL and full synchronization. Each worker can start its next simulated operation while waiting for the commit. ACKs and NACKs are serialized per channel and apply to one delivery at a time. With six workers and prefetch 12, RabbitMQ can hold up to 72 deliveries outstanding.
+
+The producer configuration sets `MaxInFlight` to 32 to accommodate confirmation latency while both SQLite stores are active.
+
+Aspire stores the inbox beside the outbox with the suffix `-inbox.sqlite`. A standalone consumer defaults to `standalone-inbox.sqlite`. Set `Inbox__Path` to an absolute path on persistent local storage to override it. Use a separate database from the outbox and keep the same file across restarts. One consumer process owns the file. Eviction or using independent databases can allow duplicate processing. External side effects still need idempotency or a transaction shared with the inbox.
 
 Messages include an experiment ID, message ID, sequence number, creation timestamp and attempt number. The producer uses publisher confirmations. Consumers acknowledge successful messages explicitly; application retries republish the message with an incremented attempt number, then acknowledge the original delivery. A failed message or exhausted retry budget is rejected without requeueing and routed through the dead-letter exchange.
 
@@ -237,7 +247,7 @@ RabbitMQ.MarkovAnalytics/
 | Producer | Generates synthetic messages at a configurable rate |
 | Consumer | Parallel message processing, outcome sampling, retries and acknowledgements |
 | Contracts | Shared messages, experiment settings and lifecycle contracts |
-| Messaging | RabbitMQ topology declarations, cluster-aware client registration, confirmed-publication retry and process-local delivery history |
+| Messaging | RabbitMQ topology declarations, cluster-aware client registration, confirmed-publication retry and persistent SQLite delivery history |
 | Statistics | Reproducible constant and exponential random sampling |
 | Engine | Pure C# analytical models, sampled forecast plans, validation and statistical scoring, independent of broker and telemetry infrastructure |
 | Observability | Prometheus instant and matrix query client, synchronized live/historical observations, calibration, pending forecasts, validation orchestration and telemetry |
@@ -675,14 +685,19 @@ The producer and consumer bind their respective `Experiment` settings from their
 | --- | --- |
 | Random seed | 42 |
 | Producer target rate | 180 messages/s |
+| Maximum unconfirmed producer messages (`Experiment.Producer.MaxInFlight`) | 32 |
 | Arrival distribution | Exponential |
 | Consumers | 6 |
 | Mean simulated processing time | 20 ms |
 | Processing distribution | Exponential |
-| Prefetch count | 1 |
+| Prefetch count per consumer | 12 |
 | Retry probability | 0.02 (2%) |
 | Definitive failure probability | 0.01 (1%) |
 | Maximum retries | 3 |
+
+Set `MaxInFlight` in the producer's `appsettings.json` before startup (1–256). Each slot uses a separate RabbitMQ channel on the same connection and stays occupied through confirmation and any retries. Use 1 for sequential publication. Larger windows can change delivery order. The producer resets its schedule when it falls more than 250 ms behind to avoid a burst after an outage. On shutdown it allows five seconds for pending confirmations.
+
+Measure confirmed throughput with `sum(rate(markov_producer_messages_published_total[1m]))` after a full minute of traffic. Check the queue depth as well. If the consumers cannot keep up, the backlog grows even when the producer meets its target.
 
 To investigate other retry scenarios, edit the `Experiment.Consumer` section of `src/RabbitMQ.MarkovAnalytics.Consumer/appsettings.json`. The committed workload already uses 2% retry and 1% definitive failure probabilities per attempt. Their sum must not exceed 1. Use zero for both to compare against the no-retry baseline. Keep the analytics service's `MaxRetries` synchronized with the consumer's retry budget, and allow the measurement window to settle after changing the workload.
 
@@ -1077,7 +1092,7 @@ These tests verify the implementations and the observation-to-validation pipelin
 
 ## Experimental evaluation plan
 
-The next stage is to assess the model against controlled workloads rather than add more mathematical metrics immediately. In all initial scenarios, retain six consumers, the current exponential workload settings, the same retry/failure probabilities, a backlog threshold of 20 and a 30-second horizon. Within each healthy broker-mode campaign, change only `Experiment.Producer.MessagesPerSecond` in the producer's configuration. Retain the same random seed (42), prefetch (1), retry budget (3), 5-second scrape interval and analytics cadence.
+The next stage is to assess the model against controlled workloads rather than add more mathematical metrics immediately. In all initial scenarios, retain six consumers, the current exponential workload settings, the same retry/failure probabilities, a backlog threshold of 20 and a 30-second horizon. Within each healthy broker-mode campaign, change only `Experiment.Producer.MessagesPerSecond` in the producer's configuration. Retain the same random seed (42), prefetch (12), retry budget (3), 5-second scrape interval and analytics cadence.
 
 | Proposed scenario | Producer target | Purpose |
 | --- | ---: | --- |

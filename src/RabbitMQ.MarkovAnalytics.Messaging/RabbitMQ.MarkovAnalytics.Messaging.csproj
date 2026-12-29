@@ -9,6 +9,7 @@
   <ItemGroup>
     <PackageReference Include="Aspire.RabbitMQ.Client" Version="17.0.2" />
     <PackageReference Include="RabbitMQ.Client" Version="7.3.1" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
   </ItemGroup>
 
   <ItemGroup>

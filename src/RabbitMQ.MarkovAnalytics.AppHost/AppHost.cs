@@ -47,7 +47,7 @@ for (var index = 1; index <= Math.Max(1, quorumSize); index++)
     else
     {
         // A queue type is immutable. Keep the existing classic database intact.
-        node.WithImageTag("4.3")
+        node.WithImageTag("4.4")
             .WithDataVolume($"{volumePrefix}rabbitmq-{mode}-{index}")
             .WithContainerRuntimeArgs("--hostname", name)
             .WithEnvironment("RABBITMQ_NODENAME", $"rabbit@{name}")
@@ -175,12 +175,18 @@ builder.AddDotnetProject("webfrontend", "../RabbitMQ.MarkovAnalytics.Web/RabbitM
 // --- 10. RabbitMQ Producer ---
 //
 var producer = builder.AddDotnetProject("producer", "../RabbitMQ.MarkovAnalytics.Producer/RabbitMQ.MarkovAnalytics.Producer.csproj")
+    .WithEnvironment("Outbox__Path", builder.Configuration["Outbox:Path"] ??
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "RabbitMQ.MarkovAnalytics", $"{volumePrefix}{mode}.sqlite"))
     .WithEnvironment("RabbitMQ__QuorumSize", quorumSize.ToString())
     .WaitFor(otelCollector);
 
 // --- 11. RabbitMQ Consumer ---
 //
 var consumer = builder.AddDotnetProject("consumer", "../RabbitMQ.MarkovAnalytics.Consumer/RabbitMQ.MarkovAnalytics.Consumer.csproj")
+    .WithEnvironment("Inbox__Path", builder.Configuration["Inbox:Path"] ??
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "RabbitMQ.MarkovAnalytics", $"{volumePrefix}{mode}-inbox.sqlite"))
     .WithEnvironment("RabbitMQ__QuorumSize", quorumSize.ToString())
     .WaitFor(otelCollector);
 

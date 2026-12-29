@@ -6,6 +6,8 @@ namespace RabbitMQ.MarkovAnalytics.Contracts.Configuration
     {
         public double MessagesPerSecond { get; set; } = 180;
 
+        public int MaxInFlight { get; set; } = 16;
+
         public DistributionType ArrivalDistribution { get; set; } = DistributionType.Exponential;
     }
 }
