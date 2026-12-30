@@ -1,3 +1,4 @@
+using RabbitMQ.Client;
 using RabbitMQ.Client.Exceptions;
 using System.Net.Sockets;
 
@@ -6,6 +7,20 @@ namespace RabbitMQ.MarkovAnalytics.Messaging;
 public static class ConfirmedPublication
 {
     // The client restores the channel. Only the application can replay an uncertain publish.
+    private const string PublicationHeader = "x-markov-publication-id";
+
+    // A broker redelivery keeps this ID. A new publish after a lost confirm must change it.
+    public static BasicProperties NewPublication(BasicProperties properties)
+    {
+        properties.Headers ??= new Dictionary<string, object?>();
+        properties.Headers[PublicationHeader] = Guid.NewGuid().ToByteArray();
+        return properties;
+    }
+
+    public static Guid? PublicationId(IReadOnlyBasicProperties properties) =>
+        properties.Headers?.TryGetValue(PublicationHeader, out var value) == true &&
+        value is byte[] { Length: 16 } bytes ? new Guid(bytes) : null;
+
     public static async Task SendAsync(Func<CancellationToken, ValueTask> publish,
         Action<Exception, TimeSpan> onRetry, CancellationToken cancellationToken, int? maxRetries = 12)
     {

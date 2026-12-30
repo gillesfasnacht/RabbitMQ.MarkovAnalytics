@@ -34,12 +34,29 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
             logger.LogInformation("Starting {ConsumerCount} RabbitMQ consumers.", _options.Consumer.ConsumerCount);
 
+            using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
             var tasks = Enumerable
                 .Range(1, _options.Consumer.ConsumerCount)
-                .Select(index => RunConsumerAsync(index, stoppingToken))
+                .Select(index => RunConsumerAsync(index, lifetime.Token))
+                .Concat(Enumerable.Range(0, Math.Min(4, _options.Consumer.ConsumerCount))
+                    .Select(_ => DispatchRetriesAsync(lifetime.Token)))
                 .ToArray();
 
+            await Task.WhenAny(tasks);
+            await lifetime.CancelAsync();
             await Task.WhenAll(tasks);
+        }
+
+        private async Task DispatchRetriesAsync(CancellationToken token)
+        {
+            var options = new CreateChannelOptions(true, true);
+            await using var channel = await connection.CreateChannelAsync(options, token);
+            while (!token.IsCancellationRequested)
+            {
+                var retry = await history.NextRetryAsync(token);
+                await PublishRetryAsync(channel, retry, token);
+                await history.ConfirmRetryAsync(retry);
+            }
         }
 
         private async Task RunConsumerAsync(int consumerIndex, CancellationToken stoppingToken)
@@ -54,12 +71,6 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
             ushort concurrency = Math.Min((ushort)8, _options.Consumer.PrefetchCount);
             await using var channel = await connection.CreateChannelAsync(
                 new CreateChannelOptions(false, false, consumerDispatchConcurrency: concurrency), stoppingToken);
-
-            var publisherOptions = new CreateChannelOptions(
-                publisherConfirmationsEnabled: true,
-                publisherConfirmationTrackingEnabled: true);
-
-            await using var retryChannel = await connection.CreateChannelAsync(publisherOptions, stoppingToken);
 
             await channel.BasicQosAsync(
                 prefetchSize: 0,
@@ -91,7 +102,7 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
                     if (stoppingToken.IsCancellationRequested)
                         return;
 
-                    await ProcessMessageAsync(channel, retryChannel, delivery, consumerName,
+                    await ProcessMessageAsync(channel, delivery, consumerName,
                         durationSampler, outcomeSampler, ReleaseProcessing, acknowledgements, stoppingToken, drain.Token);
                 }
                 catch (AlreadyClosedException ex) when (RabbitMqShutdown.IsExpected(ex, stoppingToken))
@@ -152,7 +163,6 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
         private async Task ProcessMessageAsync(
             IChannel channel,
-            IChannel retryChannel,
             BasicDeliverEventArgs delivery,
             string consumerName,
             DistributionSampler durationSampler,
@@ -201,7 +211,8 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
                     return;
                 }
 
-                var decision = await history.BeginAsync(message.MessageId, message.Attempt, cancellationToken);
+                var publication = ConfirmedPublication.PublicationId(delivery.BasicProperties);
+                var decision = await history.BeginAsync(message.MessageId, message.Attempt, cancellationToken, publication);
                 if (decision != DeliveryDecision.Process)
                 {
                     logger.LogInformation("Duplicate {MessageId} attempt {Attempt} skipped.", message.MessageId, message.Attempt);
@@ -235,10 +246,9 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
                 bool retry = outcome == ProcessingOutcome.Retry && message.Attempt <= _options.Consumer.MaxRetries;
                 bool reject = outcome != ProcessingOutcome.Success && !retry;
-                if (retry)
-                    await PublishRetryAsync(retryChannel, message, cancellationToken);
-
-                var saved = history.CompleteAsync(message.MessageId, message.Attempt, reject);
+                var saved = retry
+                    ? history.ScheduleRetryAsync(message)
+                    : history.CompleteAsync(message.MessageId, message.Attempt, reject, publication);
                 // Only persistence can overlap the next simulated processing operation.
                 releaseProcessing();
                 await saved;
@@ -312,14 +322,9 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
         private async Task PublishRetryAsync(
             IChannel channel,
-            ExperimentMessage message,
+            ExperimentMessage retryMessage,
             CancellationToken cancellationToken)
         {
-            var retryMessage = message with
-            {
-                Attempt = message.Attempt + 1
-            };
-
             byte[] body = JsonSerializer.SerializeToUtf8Bytes(retryMessage);
 
             var properties = new BasicProperties
@@ -336,12 +341,12 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
                 exchange: RabbitMqTopology.Exchange,
                 routingKey: RabbitMqTopology.RoutingKey,
                 mandatory: true,
-                basicProperties: properties,
+                basicProperties: ConfirmedPublication.NewPublication(properties),
                 body: body,
                 cancellationToken: token),
                 (error, delay) => logger.LogWarning(error,
                     "Unconfirmed retry for {MessageId} attempt {Attempt}, retrying in {Delay}.",
-                    retryMessage.MessageId, retryMessage.Attempt, delay), cancellationToken);
+                    retryMessage.MessageId, retryMessage.Attempt, delay), cancellationToken, maxRetries: null);
         }
     }
 }

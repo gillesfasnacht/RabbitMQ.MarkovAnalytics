@@ -105,12 +105,14 @@ namespace RabbitMQ.MarkovAnalytics.Producer
                             metrics.ActualArrivalInterval.Record(actualArrivalMs - previousArrivalMs.Value);
                         previousArrivalMs = actualArrivalMs;
 
+                        // Time-ordered keys keep nearby inserts on the same SQLite index pages.
+                        var created = DateTimeOffset.UtcNow;
                         var message = new ExperimentMessage
                         {
-                            MessageId = Guid.NewGuid(),
+                            MessageId = Guid.CreateVersion7(created),
                             ExperimentId = experimentId,
                             SequenceNumber = ++sequenceNumber,
-                            CreatedAtUtc = DateTimeOffset.UtcNow,
+                            CreatedAtUtc = created,
                             Attempt = 1
                         };
 
@@ -165,7 +167,7 @@ namespace RabbitMQ.MarkovAnalytics.Producer
                     exchange: RabbitMqTopology.Exchange,
                     routingKey: RabbitMqTopology.RoutingKey,
                     mandatory: true,
-                    basicProperties: properties,
+                    basicProperties: ConfirmedPublication.NewPublication(properties),
                     body: pending.Body,
                     cancellationToken: token),
                     (error, delay) =>

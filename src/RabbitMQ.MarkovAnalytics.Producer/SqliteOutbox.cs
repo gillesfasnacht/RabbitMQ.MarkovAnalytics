@@ -94,17 +94,40 @@ public sealed class SqliteOutbox : IAsyncDisposable
 
     private async Task WriteBatchesAsync()
     {
+        using var insert = _connection.CreateCommand();
+        insert.CommandText = "INSERT INTO outbox(message_id, body) VALUES ($id, $body)";
+        insert.Parameters.Add("$id", SqliteType.Text);
+        insert.Parameters.Add("$body", SqliteType.Blob);
+        using var delete = _connection.CreateCommand();
+        delete.CommandText = "DELETE FROM outbox WHERE message_id = $id";
+        delete.Parameters.Add("$id", SqliteType.Text);
+
         var batch = new List<Write>();
         while (await _writes.Reader.WaitToReadAsync())
         {
             batch.Clear();
             while (_writes.Reader.TryRead(out var write)) batch.Add(write);
+            // Coalesce small bursts before taking the database lock. Never delay a full batch.
+            if (batch.Count < 6)
+            {
+                await Task.Delay(8);
+                while (_writes.Reader.TryRead(out var more)) batch.Add(more);
+            }
             try
             {
                 lock (_gate)
                 {
                     using var transaction = _connection.BeginTransaction();
-                    foreach (var item in batch) Apply(transaction, item);
+                    insert.Transaction = transaction;
+                    delete.Transaction = transaction;
+                    foreach (var item in batch)
+                    {
+                        var command = item.Body is null ? delete : insert;
+                        command.Parameters[0].Value = item.Id.ToString();
+                        if (item.Body is { } body) command.Parameters[1].Value = body;
+                        if (command.ExecuteNonQuery() != 1)
+                            throw new InvalidOperationException($"Missing outbox message {item.Id}.");
+                    }
                     transaction.Commit();
                 }
                 foreach (var item in batch) item.Committed.SetResult();
@@ -115,24 +138,6 @@ public sealed class SqliteOutbox : IAsyncDisposable
                 foreach (var item in batch) item.Committed.SetException(error);
             }
         }
-    }
-
-    private void Apply(SqliteTransaction transaction, Write item)
-    {
-        using var command = _connection.CreateCommand();
-        command.Transaction = transaction;
-        command.Parameters.AddWithValue("$id", item.Id.ToString());
-        if (item.Body is { } body)
-        {
-            command.CommandText = "INSERT INTO outbox(message_id, body) VALUES ($id, $body)";
-            command.Parameters.AddWithValue("$body", body);
-        }
-        else
-        {
-            command.CommandText = "DELETE FROM outbox WHERE message_id = $id";
-        }
-        if (command.ExecuteNonQuery() != 1)
-            throw new InvalidOperationException($"Missing outbox message {item.Id}.");
     }
 
     public async ValueTask DisposeAsync()

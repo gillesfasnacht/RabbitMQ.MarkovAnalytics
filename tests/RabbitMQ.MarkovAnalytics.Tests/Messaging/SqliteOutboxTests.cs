@@ -81,5 +81,29 @@ public sealed class SqliteOutboxTests : IDisposable
             store.ReadPending(16).Select(item => item.Message));
     }
 
+    [Fact]
+    public async Task MixedConfirmationsAndInsertsPreserveLegacyAndTimeOrderedIdsAcrossRestart()
+    {
+        var legacy = Create(1);
+        var timestamp = DateTimeOffset.UtcNow;
+        var arrivals = Enumerable.Range(2, 32)
+            .Select(i => Create(i) with { MessageId = Guid.CreateVersion7(timestamp) })
+            .ToArray();
+        await using (var store = new SqliteOutbox(Database))
+        {
+            await store.EnqueueAsync(legacy);
+            await Task.WhenAll(arrivals.Take(16).Select(store.EnqueueAsync));
+            await Task.WhenAll(arrivals.Take(16).SelectMany((message, index) => new Task[]
+            {
+                store.ConfirmAsync(message.MessageId),
+                store.EnqueueAsync(arrivals[index + 16])
+            }));
+        }
+
+        await using var reopened = new SqliteOutbox(Database);
+        Assert.Equal(arrivals.Skip(16).Prepend(legacy),
+            reopened.ReadPending(32).Select(item => item.Message));
+    }
+
     public void Dispose() => _root.Delete(recursive: true);
 }
