@@ -40,7 +40,7 @@ The project combines three complementary levels of observability: **descriptive*
 ## Architecture
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph Workload[Message processing]
         P[".NET Producer"] -->|Persist| PO[("SQLite<br/>Producer Outbox")]
         PO -->|Publish or replay| EX[analytics.exchange]
@@ -62,6 +62,8 @@ flowchart LR
         ACK -->|Reject without requeue| DLX[analytics.dlx]
         DLX --> DLQ[analytics.deadletters]
     end
+    %% Keep observability below message processing without drawing a data flow.
+    DLQ ~~~ OTEL
     subgraph Observability[Observability stack]
         OTEL[OpenTelemetry Collector]
         PROM[(Prometheus)]
@@ -167,12 +169,6 @@ flowchart TB
     Agent --> Direct
     Native -.->|Observe and control| Flow
     Direct -.->|Measure and test| Flow
-
-    style Agent fill:#10254d,color:#fff,stroke:#10254d
-    style Native fill:#eaf3ff,stroke:#2463ad,color:#16365f
-    style Direct fill:#e6f7f4,stroke:#087f75,color:#124740
-    style Flow fill:#fff6eb,stroke:#d97706,color:#713b08
-    style Broker fill:#ffdfb6,stroke:#d97706,color:#713b08
 ```
 
 **Native MCP.** The [project configuration](.codex/config.toml) tells Codex to start `aspire agent mcp` and select this repository's AppHost. Aspire 17.0.2 exposed 13 tools in the tested setup. With the AppHost running, use `list_resources` to discover resource names and available commands, `execute_resource_command` to run a supported command, and `list_console_logs`, `list_structured_logs` or `list_traces` to investigate failures. The `doctor` tool can check the environment before startup.
