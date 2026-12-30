@@ -1,0 +1,4 @@
+[mcp_servers.aspire]
+command = "aspire"
+args = ["agent", "mcp", "--apphost", "src/RabbitMQ.MarkovAnalytics.AppHost/RabbitMQ.MarkovAnalytics.AppHost.csproj"]
+startup_timeout_sec = 30
