@@ -208,7 +208,7 @@ Stop Aspire before switching modes. Each mode uses separate volumes. Switching m
 #### Three-node quorum architecture
 
 ```mermaid
-flowchart LR
+flowchart TB
     P[Producer] --> AMQP[AMQP connections]
     C[Consumers] --> AMQP
     AMQP --> N1[rabbitmq]
@@ -259,12 +259,13 @@ Aspire stores the inbox beside the outbox with the suffix `-inbox.sqlite`. A sta
 Messages include an experiment ID, message ID, sequence number, creation timestamp and attempt number. The producer uses publisher confirmations. Consumers explicitly acknowledge successful messages. For a retry, the consumer persists the next attempt before acknowledging the original delivery. An independent dispatcher publishes that attempt from the Retry Outbox. A failed message or exhausted retry budget is rejected without requeueing and routed through the dead-letter exchange.
 
 ```mermaid
-flowchart TD
+flowchart TB
     R[Ready] --> P[Processing attempt i]
     P -->|Success| A[Acknowledged]
     P -->|Definitive failure| D[Dead-lettered]
-    P -->|Retry requested| T{Retry budget remaining?}
-    T -->|Yes| N[Republish with attempt i + 1]
+    P -->|Retry requested| T{"Retry budget<br/>remaining?"}
+    T -->|Yes| O["Persist attempt i + 1<br/>in the Retry Outbox"]
+    O --> N["Republish<br/>attempt i + 1"]
     N --> R
     T -->|No| D
 ```
@@ -470,7 +471,7 @@ For these illustrative inputs, the expected effective rate is about 183.67 attem
 The predictive service runs as the Aspire resource `analytics-service`. AppHost supplies the Prometheus endpoint via `Analytics__PrometheusBaseUrl` and waits for Prometheus, the producer, consumer and OpenTelemetry Collector. The analytics worker waits for the configured warmup period before producing its first prediction. A `PeriodicTimer` then schedules analysis at the configured cadence without adding each calculation's duration to the next regular interval; this reduces cumulative scheduling drift, but does not phase-lock the worker to Prometheus.
 
 ```mermaid
-flowchart TD
+flowchart TB
     Start[Warmup] --> Collect[Collect a synchronized Prometheus snapshot]
     Collect --> Check{Observation and calibration valid?}
     Check -->|Yes| Cal[Calibrate rates, probabilities and initial queue state]
@@ -580,7 +581,7 @@ The transient risk describes the probability of reaching the threshold at least 
 The operational validation pipeline compares the stored sampled probability with an outcome defined by the **same forecast horizon, waiting-message threshold and planned observation timestamps**. It does not infer a continuous threshold crossing from discrete samples.
 
 ```mermaid
-flowchart TD
+flowchart TB
     F[Registered forecast] --> Due{Horizon and ingestion grace elapsed?}
     Due -->|No| Wait[Keep pending]
     Due -->|Yes| P{Sampled forecast available?}
