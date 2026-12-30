@@ -42,12 +42,24 @@ The project combines three complementary levels of observability: **descriptive*
 ```mermaid
 flowchart LR
     subgraph Workload[Message processing]
-        P[".NET Producer"] -->|Publish| EX[analytics.exchange]
+        P[".NET Producer"] -->|Persist| PO[("SQLite<br/>Producer Outbox")]
+        PO -->|Publish or replay| EX[analytics.exchange]
         EX --> Q[analytics.messages]
         Q -->|Deliver| C[".NET Consumers"]
-        C -->|Retry and republish| EX
-        C -->|ACK| OK[Completed]
-        C -->|Reject without requeue| DLX[analytics.dlx]
+        C --> D{"Persistent deduplication<br/>MessageId + attempt"}
+        D -->|New attempt| A[Process attempt]
+        D -->|Duplicate| ACK[Apply recorded decision]
+        subgraph DB["Consumer SQLite - one transaction"]
+            TX[Record decision]
+            TX --- I[("Inbox<br/>MessageId + attempt")]
+            TX --- MS[("Message state<br/>MessageId")]
+            TX -->|Retry only| RO[("Retry Outbox<br/>Next attempt")]
+        end
+        A --> TX
+        TX -->|After commit| ACK
+        RO -->|Publish or replay| EX
+        ACK -->|ACK| OK[Delivery acknowledged]
+        ACK -->|Reject without requeue| DLX[analytics.dlx]
         DLX --> DLQ[analytics.deadletters]
     end
     subgraph Observability[Observability stack]
@@ -111,7 +123,63 @@ flowchart LR
     VM -->|OTLP counters and gauges| OTEL
 ```
 
+The producer saves each message in its SQLite Outbox before publishing. Both the producer and the consumer's retry dispatcher remove pending entries only after RabbitMQ confirms publication. They replay unconfirmed entries after a restart, so RabbitMQ can receive the same attempt more than once.
+
+The consumers share a separate SQLite database. A single transaction records the attempt in the Inbox, updates the state for its `MessageId` and, when needed, adds the next attempt to the Retry Outbox. The consumer acknowledges or rejects the delivery only after the transaction commits. On restart, consumers restore the recorded state and use it to settle duplicate deliveries without repeating the work.
+
 Aspire orchestrates the .NET services and infrastructure containers. In the reference Windows development setup, containers run with WSL Containers (`wslc`) rather than Docker Desktop. The existing API service, web frontend and Redis cache remain available as part of the Aspire development template. The analytical engine remains an independent .NET library; `AnalyticsService` orchestrates its continuous execution without coupling the mathematical models to RabbitMQ or Prometheus.
+
+### Communication architecture
+
+Codex can inspect and operate the running application through Aspire's Model Context Protocol (MCP) server or through PowerShell. The diagram shows both access paths above the message flow for the three-node `production` configuration.
+
+```mermaid
+flowchart TB
+    Agent["Codex"]
+
+    subgraph Native["Native Aspire MCP"]
+        direction TB
+        Client["Codex MCP client<br/>.codex/config.toml"]
+        Server["Aspire MCP server<br/>aspire agent mcp"]
+        Host["Aspire AppHost and Dashboard<br/>Resources, commands, logs and traces"]
+        Client <-->|JSON-RPC over stdio| Server
+        Server <--> Host
+    end
+
+    subgraph Direct["Direct access"]
+        direction LR
+        Shell["PowerShell"]
+        Shell --> CLI["Aspire CLI<br/>Start and stop the AppHost"]
+        Shell --> WSL["WSL Containers · wslc<br/>Simulate container failures"]
+        Shell --> Prom["Prometheus API<br/>Throughput and queue depth"]
+        Shell --> Mgmt["RabbitMQ Management API<br/>Queues and dead letters"]
+        Shell --> SQL["Microsoft.Data.Sqlite<br/>Inspect inbox and outboxes"]
+    end
+
+    subgraph Flow["Application message flow · production"]
+        direction LR
+        Pub["Producer<br/>SQLite outbox"] -->|Publish| Broker["RabbitMQ<br/>Three-node quorum"]
+        Broker -->|Deliver| Workers["Six consumer workers<br/>SQLite inbox and retry outbox"]
+        Workers -->|Republish retry| Broker
+    end
+
+    Agent --> Native
+    Agent --> Direct
+    Native -.->|Observe and control| Flow
+    Direct -.->|Measure and test| Flow
+
+    style Agent fill:#10254d,color:#fff,stroke:#10254d
+    style Native fill:#eaf3ff,stroke:#2463ad,color:#16365f
+    style Direct fill:#e6f7f4,stroke:#087f75,color:#124740
+    style Flow fill:#fff6eb,stroke:#d97706,color:#713b08
+    style Broker fill:#ffdfb6,stroke:#d97706,color:#713b08
+```
+
+**Native MCP.** The [project configuration](.codex/config.toml) tells Codex to start `aspire agent mcp` and select this repository's AppHost. Aspire 17.0.2 exposed 13 tools in the tested setup. With the AppHost running, use `list_resources` to discover resource names and available commands, `execute_resource_command` to run a supported command, and `list_console_logs`, `list_structured_logs` or `list_traces` to investigate failures. The `doctor` tool can check the environment before startup.
+
+**Direct access.** PowerShell runs `aspire run` to start the application and `wslc` to simulate abrupt broker failures. For a throughput test, compare the [Prometheus counters](#essential-promql-queries) with ready and unacknowledged messages while the producer is still running. For a recovery test, compare the message IDs in the dead-letter queue with the rejection decisions in SQLite. Stop the workers before inspecting their exclusively locked databases, or use consistent offline copies.
+
+**Message flow.** The producer and consumers communicate with RabbitMQ over AMQP independently of Codex. The producer saves each message before publication. The consumer commits its decision and any pending retry together before settling the delivery. Both outboxes retain pending publications until the broker confirms them. See the [RabbitMQ topology](#rabbitmq-topology) for routing and recovery details.
 
 ### RabbitMQ topology
 
@@ -192,7 +260,7 @@ The producer configuration sets `MaxInFlight` to 32 to accommodate confirmation 
 
 Aspire stores the inbox beside the outbox with the suffix `-inbox.sqlite`. A standalone consumer defaults to `standalone-inbox.sqlite`. Set `Inbox__Path` to an absolute path on persistent local storage to override it. Use a separate database from the outbox and keep the same file across restarts. One consumer process owns the file. Eviction or using independent databases can allow duplicate processing. External side effects still need idempotency or a transaction shared with the inbox.
 
-Messages include an experiment ID, message ID, sequence number, creation timestamp and attempt number. The producer uses publisher confirmations. Consumers acknowledge successful messages explicitly; application retries republish the message with an incremented attempt number, then acknowledge the original delivery. A failed message or exhausted retry budget is rejected without requeueing and routed through the dead-letter exchange.
+Messages include an experiment ID, message ID, sequence number, creation timestamp and attempt number. The producer uses publisher confirmations. Consumers explicitly acknowledge successful messages. For a retry, the consumer persists the next attempt before acknowledging the original delivery. An independent dispatcher publishes that attempt from the Retry Outbox. A failed message or exhausted retry budget is rejected without requeueing and routed through the dead-letter exchange.
 
 ```mermaid
 flowchart TD

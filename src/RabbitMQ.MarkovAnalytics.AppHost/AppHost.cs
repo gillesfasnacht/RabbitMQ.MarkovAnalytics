@@ -6,11 +6,9 @@ var builder = DistributedApplication.CreateBuilder(args);
 // dotnet new generates a stable volume ID for each new solution.
 // The unexpanded marker keeps the reference project's existing volume names.
 const string generatedVolumeId = "e091f1325c0649b199ba7183e0984bbd";
-var volumePrefix = Guid.TryParseExact(generatedVolumeId, "N", out var volumeId)
-    ? $"aspire-{volumeId:N}-"
-    : string.Empty;
-var lokiVolumeName = $"{volumePrefix}loki-data";
 
+var volumePrefix = Guid.TryParseExact(generatedVolumeId, "N", out var volumeId) ? $"aspire-{volumeId:N}-" : string.Empty;
+var lokiVolumeName = $"{volumePrefix}loki-data";
 var cache = builder.AddRedis("cache");
 
 // --- 0. RABBITMQ BROKER ---
@@ -37,8 +35,7 @@ for (var index = 1; index <= Math.Max(1, quorumSize); index++)
     var name = index == 1 ? "rabbitmq" : $"rabbitmq-{index}";
     var node = builder.AddRabbitMQ(name, userName: rabbitmqUser, password: rabbitmqPassword);
     // Serialize WSLC certificate copies. Waiting for health here could block quorum formation.
-    if (brokers.Count > 0)
-        node.WaitForStart(brokers[^1]);
+    if (brokers.Count > 0) node.WaitForStart(brokers[^1]);
 
     if (quorumSize == 0)
     {
