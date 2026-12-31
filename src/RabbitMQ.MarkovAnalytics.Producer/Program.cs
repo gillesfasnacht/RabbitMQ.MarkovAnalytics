@@ -14,20 +14,17 @@ builder.Services
     .Validate(options => options.Producer.MaxInFlight is >= 1 and <= 256,
         "MaxInFlight must be between 1 and 256.")
     .Validate(
-        options =>
-            double.IsFinite(options.Producer.MessagesPerSecond)
-            && options.Producer.MessagesPerSecond > 0,
+        options => double.IsFinite(options.Producer.MessagesPerSecond) && options.Producer.MessagesPerSecond > 0,
         "MessagesPerSecond must be finite and greater than zero.")
     .Validate(
-        options =>
-            Enum.IsDefined(options.Producer.ArrivalDistribution),
+        options => Enum.IsDefined(options.Producer.ArrivalDistribution),
         "Invalid arrival distribution.")
     .ValidateOnStart();
 
-builder.Services.AddSingleton<ProducerMetrics>();
+builder.Services.AddSingleton<ProducerMetrics>(services => new ProducerMetrics(services.GetRequiredService<SqliteOutbox>()));
+
 builder.Services.AddSingleton(_ => new SqliteOutbox(builder.Configuration["Outbox:Path"] ??
-    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "RabbitMQ.MarkovAnalytics", "standalone.sqlite")));
+    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RabbitMQ.MarkovAnalytics", "standalone.sqlite")));
 
 builder.Services.AddOpenTelemetry()
     .WithMetrics(metrics =>

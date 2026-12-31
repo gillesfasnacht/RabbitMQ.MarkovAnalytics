@@ -29,6 +29,14 @@ namespace RabbitMQ.MarkovAnalytics.Producer
             ActualArrivalInterval = _meter.CreateHistogram<double>("markov.producer.arrival.actual_interval", unit: "ms");
         }
 
+        public ProducerMetrics(SqliteOutbox outbox) : this()
+        {
+            _meter.CreateObservableGauge<long>("markov.producer.outbox.pending",
+                () => outbox.PendingCount,
+                    unit: "{message}",
+                    description: "Number of durable producer outbox entries pending confirmation and removal.");
+        }
+
         public void Dispose()
         {
             _meter.Dispose();

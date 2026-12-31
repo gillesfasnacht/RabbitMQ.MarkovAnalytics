@@ -1,4 +1,5 @@
 ﻿using RabbitMQ.MarkovAnalytics.Consumer.Processing;
+using RabbitMQ.MarkovAnalytics.Messaging;
 using System.Diagnostics.Metrics;
 
 namespace RabbitMQ.MarkovAnalytics.Consumer
@@ -33,6 +34,8 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
         public Histogram<double> AttemptDuration { get; }
 
+        public Histogram<double> ServiceSlotDuration { get; }
+
         public ConsumerMetrics()
         {
             ReceivedMessages = _meter.CreateCounter<long>("markov.consumer.messages.received", unit: "{message}");
@@ -47,6 +50,15 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
             ActiveMessages = _meter.CreateUpDownCounter<long>("markov.consumer.messages.active", unit: "{message}");
             SampledOutcomes = _meter.CreateCounter<long>("markov.consumer.outcomes.sampled", unit: "{message}", description: "Sampled processing outcomes before retry policy.");
             AttemptDuration = _meter.CreateHistogram<double>("markov.consumer.attempt.duration", unit: "ms", description: "Full duration of a completed message attempt.");
+            ServiceSlotDuration = _meter.CreateHistogram<double>("markov.consumer.service_slot.duration", unit: "ms", description: "Duration for which a consumer processing slot is occupied.");
+        }
+
+        public ConsumerMetrics(DeliveryHistory history) : this()
+        {
+            _meter.CreateObservableGauge<long>("markov.consumer.retry_outbox.pending",
+                () => history.PendingRetryCount,
+                    unit: "{message}",
+                    description: "Number of durable retry outbox entries pending confirmation and removal.");
         }
 
         public void Dispose()
@@ -66,6 +78,11 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
             };
 
             SampledOutcomes.Add(1, new KeyValuePair<string, object?>("outcome", outcomeName));
+        }
+
+        public void RecordServiceSlotDuration(double durationMilliseconds, bool sampledAttempt)
+        {
+            ServiceSlotDuration.Record(durationMilliseconds, new KeyValuePair<string, object?>("kind", sampledAttempt ? "attempt" : "other"));
         }
 
         public void InitializeSampledOutcomes()

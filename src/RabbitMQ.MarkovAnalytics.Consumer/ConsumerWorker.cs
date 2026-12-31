@@ -90,13 +90,25 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
                 // Leave queued deliveries unacknowledged for RabbitMQ to requeue on close.
                 await callbacks.WaitAsync();
                 await processing.WaitAsync();
+
+                long serviceSlotStart = Stopwatch.GetTimestamp();
+
                 bool released = false;
-                void ReleaseProcessing()
+
+                void ReleaseProcessing(bool sampledAttempt)
                 {
-                    if (released) return;
+                    if (released)
+                        return;
+
                     released = true;
+
+                    double durationMilliseconds = Stopwatch.GetElapsedTime(serviceSlotStart).TotalMilliseconds;
+
                     processing.Release();
+
+                    metrics.RecordServiceSlotDuration(durationMilliseconds, sampledAttempt);
                 }
+
                 try
                 {
                     if (stoppingToken.IsCancellationRequested)
@@ -115,8 +127,14 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
                 }
                 finally
                 {
-                    ReleaseProcessing();
-                    callbacks.Release();
+                    try
+                    {
+                        ReleaseProcessing(false);
+                    }
+                    finally
+                    {
+                        callbacks.Release();
+                    }
                 }
             };
 
@@ -167,7 +185,7 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
             string consumerName,
             DistributionSampler durationSampler,
             ProcessingOutcomeSampler outcomeSampler,
-            Action releaseProcessing,
+            Action<bool> releaseProcessing,
             SemaphoreSlim acknowledgements,
             CancellationToken stoppingToken,
             CancellationToken cancellationToken)
@@ -175,6 +193,7 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
             async ValueTask SettleAsync(bool ack, bool requeue = false)
             {
                 await acknowledgements.WaitAsync(cancellationToken);
+
                 try
                 {
                     if (ack)
@@ -213,9 +232,11 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
                 var publication = ConfirmedPublication.PublicationId(delivery.BasicProperties);
                 var decision = await history.BeginAsync(message.MessageId, message.Attempt, cancellationToken, publication);
+
                 if (decision != DeliveryDecision.Process)
                 {
                     logger.LogInformation("Duplicate {MessageId} attempt {Attempt} skipped.", message.MessageId, message.Attempt);
+
                     // A lost nack must still route the original delivery to the dead-letter exchange.
                     if (decision == DeliveryDecision.Reject && delivery.Redelivered)
                         await SettleAsync(ack: false);
@@ -249,10 +270,14 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
                 var saved = retry
                     ? history.ScheduleRetryAsync(message)
                     : history.CompleteAsync(message.MessageId, message.Attempt, reject, publication);
+
                 // Only persistence can overlap the next simulated processing operation.
-                releaseProcessing();
+                releaseProcessing(true);
+
                 await saved;
+
                 processed = true;
+
                 if (reject)
                 {
                     await SettleAsync(ack: false);
