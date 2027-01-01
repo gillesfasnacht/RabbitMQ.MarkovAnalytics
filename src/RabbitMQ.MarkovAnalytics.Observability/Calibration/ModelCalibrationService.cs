@@ -13,10 +13,7 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Calibration
 
             ValidateOptions(options);
 
-            ModelCalibrationResult Reject(
-                CalibrationStatus status,
-                string reason,
-                double? relativeDifference = null)
+            ModelCalibrationResult Reject(CalibrationStatus status, string reason, double? relativeDifference = null)
             {
                 return new ModelCalibrationResult(
                     Observation: observation,
@@ -44,13 +41,14 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Calibration
 
             double totalOutcomes = observation.TotalSampledOutcomes;
             double completedSamples = observation.CompletedAttemptRate * observation.MeasurementWindow.TotalSeconds;
+            double serviceSlotSamples = observation.ServiceSlotAttemptRate * observation.MeasurementWindow.TotalSeconds;
 
-            if (!double.IsFinite(completedSamples))
+            if (!double.IsFinite(completedSamples) || !double.IsFinite(serviceSlotSamples))
             {
-                return Reject(CalibrationStatus.InvalidObservation, "Invalid completed attempt sample count.");
+                return Reject(CalibrationStatus.InvalidObservation, "Invalid attempt or service slot sample count.");
             }
 
-            if (totalOutcomes < options.MinimumSampleCount || completedSamples < options.MinimumSampleCount)
+            if (totalOutcomes < options.MinimumSampleCount || completedSamples < options.MinimumSampleCount || serviceSlotSamples < options.MinimumSampleCount)
             {
                 return Reject(CalibrationStatus.InsufficientSamples, "Not enough samples to calibrate the model.");
             }
@@ -69,24 +67,45 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Calibration
 
             if (relativeDifference > options.MaximumAttemptRateRelativeDifference)
             {
-                return Reject(CalibrationStatus.InconsistentAttemptRates, "Sampled and completed attempt rates differ significantly.",
+                return Reject(CalibrationStatus.InconsistentAttemptRates, "Sampled and completed attempt rates differ significantly.", relativeDifference);
+            }
+
+            // 4.1. Compare service slot attempt rates.
+
+            double serviceSlotRate = observation.ServiceSlotAttemptRate;
+            double sampledSlotRelativeDifference = Math.Abs(sampledRate - serviceSlotRate) / Math.Max(sampledRate, serviceSlotRate);
+            double completedSlotRelativeDifference = Math.Abs(completedRate - serviceSlotRate) / Math.Max(completedRate, serviceSlotRate);
+            double maximumSlotRelativeDifference = Math.Max(sampledSlotRelativeDifference, completedSlotRelativeDifference);
+
+            if (maximumSlotRelativeDifference > options.MaximumAttemptRateRelativeDifference)
+            {
+                return Reject(
+                    CalibrationStatus.InconsistentServiceSlotRates,
+                    $"Service slot attempt rates differ significantly. " +
+                    $"Sampled/slot difference: {sampledSlotRelativeDifference:P2}. " +
+                    $"Completed/slot difference: {completedSlotRelativeDifference:P2}.",
                     relativeDifference);
             }
 
             // 5. Estimate the processing capacity.
 
-            double? meanDurationMs = observation.MeanAttemptDurationMs;
+            double? meanAttemptDurationMs = observation.MeanAttemptDurationMs;
 
-            if (!meanDurationMs.HasValue || !double.IsFinite(meanDurationMs.Value) ||  meanDurationMs.Value <= 0)
+            if (!meanAttemptDurationMs.HasValue || !double.IsFinite(meanAttemptDurationMs.Value) || meanAttemptDurationMs.Value <= 0)
             {
                 return Reject(CalibrationStatus.InvalidObservation, "Invalid mean attempt duration.", relativeDifference);
             }
 
-            double serviceRate = 1000.0 / meanDurationMs.Value;
+            double? meanServiceSlotDurationMs = observation.MeanServiceSlotDurationMs;
 
-            if (!double.IsFinite(serviceRate) ||
-                serviceRate <= 0 ||
-                !double.IsFinite(observation.ConsumerCount * serviceRate))
+            if (!meanServiceSlotDurationMs.HasValue || !double.IsFinite(meanServiceSlotDurationMs.Value) || meanServiceSlotDurationMs.Value <= 0)
+            {
+                return Reject(CalibrationStatus.InvalidObservation, "Invalid mean service slot duration.", relativeDifference);
+            }
+
+            double serviceRate = 1000.0 / meanServiceSlotDurationMs.Value;
+
+            if (!double.IsFinite(serviceRate) || serviceRate <= 0 || !double.IsFinite(observation.ConsumerCount * serviceRate))
             {
                 return Reject(CalibrationStatus.InvalidObservation, "Invalid estimated service rate.", relativeDifference);
             }
@@ -115,8 +134,7 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Calibration
 
             var parameters = new RabbitMqAnalyticsParameters(
                 Load: load,
-                InitialSystemMessages:
-                    observation.InitialSystemMessages,
+                InitialSystemMessages: observation.InitialSystemMessages,
                 QueueThreshold: options.QueueThreshold,
                 PredictionHorizon: options.PredictionHorizon,
                 TargetUtilization: options.TargetUtilization);
@@ -137,6 +155,8 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Calibration
                 IsNonNegativeFinite(observation.InitialArrivalRate) &&
                 IsNonNegativeFinite(observation.CompletedAttemptRate) &&
                 IsNonNegativeFinite(observation.AttemptDurationSumRate) &&
+                IsNonNegativeFinite(observation.ServiceSlotAttemptRate) &&
+                IsNonNegativeFinite(observation.ServiceSlotDurationSumRate) &&
                 IsNonNegativeFinite(observation.SuccessCount) &&
                 IsNonNegativeFinite(observation.RetryCount) &&
                 IsNonNegativeFinite(observation.FailureCount) &&

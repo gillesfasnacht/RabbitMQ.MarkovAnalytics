@@ -7,7 +7,7 @@ using RabbitMQ.MarkovAnalytics.Observability.Validation;
 using System.Diagnostics.Metrics;
 using Xunit;
 
-namespace RabbitMQ.MarkovAnalytics.Tests
+namespace RabbitMQ.MarkovAnalytics.Tests.Validation
 {
     public sealed class ValidationMetricsTests
     {

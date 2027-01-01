@@ -31,7 +31,10 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Observability
                 ["ready_scrape_timestamp"] = 1_759_999_997.647,
                 ["unacked_scrape_timestamp"] = 1_759_999_997.647,
                 ["consumers_scrape_timestamp"] = 1_759_999_997.647,
-                ["broker_scrape_timestamp"] = 1_759_999_997.647
+                ["broker_scrape_timestamp"] = 1_759_999_997.647,
+
+                ["service_slot_attempt_rate"] = 180.0,
+                ["service_slot_duration_sum_rate"] = 4590.0,
             };
 
         [Fact]
@@ -64,6 +67,9 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Observability
 
             Assert.Equal(EvaluationTime.AddMilliseconds(-2353), result.ScrapeTimestamp!.Value);
             Assert.Equal(TimeSpan.FromMilliseconds(2353), result.ScrapeAge!.Value);
+
+            Assert.Equal(180.0, result.ServiceSlotAttemptRate);
+            Assert.Equal(25.5, result.MeanServiceSlotDurationMs!.Value);
         }
 
         [Fact]
@@ -85,8 +91,7 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Observability
         {
             var measurements = CreateMeasurements().ToList();
 
-            measurements.Add(
-                KeyValuePair.Create("producer_rate", 175.0));
+            measurements.Add(KeyValuePair.Create("producer_rate", 175.0));
 
             using var httpClient = CreateHttpClient(measurements);
 
@@ -111,10 +116,12 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Observability
             measurements["ready_messages"] = 0;
             measurements["unacked_messages"] = 0;
 
+            measurements["service_slot_attempt_rate"] = 0;
+            measurements["service_slot_duration_sum_rate"] = 0;
+
             using var httpClient = CreateHttpClient(measurements);
 
             var provider = CreateProvider(httpClient);
-
             var result = await provider.CollectAsync(EvaluationTime, TestContext.Current.CancellationToken);
 
             Assert.Equal(0.0, result.InitialArrivalRate);
@@ -129,8 +136,7 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Observability
         [InlineData("ready_messages")]
         [InlineData("unacked_messages")]
         [InlineData("consumers")]
-        public async Task CollectAsync_NonIntegerCount_Throws(
-            string measurement)
+        public async Task CollectAsync_NonIntegerCount_Throws(string measurement)
         {
             var measurements = CreateMeasurements();
 
@@ -147,8 +153,9 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Observability
         [InlineData("producer_rate")]
         [InlineData("sampled_retry_count")]
         [InlineData("completed_attempt_rate")]
-        public async Task CollectAsync_NegativeMeasurement_Throws(
-            string measurement)
+        [InlineData("service_slot_attempt_rate")]
+        [InlineData("service_slot_duration_sum_rate")]
+        public async Task CollectAsync_NegativeMeasurement_Throws(string measurement)
         {
             var measurements = CreateMeasurements();
 
@@ -222,8 +229,7 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Observability
             await Assert.ThrowsAsync<InvalidDataException>(() => provider.CollectAsync(EvaluationTime, TestContext.Current.CancellationToken));
         }
 
-        private static RabbitMqObservationProvider CreateProvider(
-            HttpClient httpClient)
+        private static RabbitMqObservationProvider CreateProvider(HttpClient httpClient)
         {
             var queryClient = new PrometheusQueryClient(httpClient);
 
@@ -249,9 +255,9 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Observability
 
                         value = new object[]
                         {
-                        EvaluationTime.ToUnixTimeSeconds(),
+                            EvaluationTime.ToUnixTimeSeconds(),
 
-                        measurement.Value.ToString("R", CultureInfo.InvariantCulture)
+                            measurement.Value.ToString("R", CultureInfo.InvariantCulture)
                         }
                     }).ToArray()
                 }

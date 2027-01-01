@@ -22,6 +22,10 @@ namespace RabbitMQ.MarkovAnalytics.AnalyticsService
     {
         private readonly AnalyticsServiceOptions _options = options.Value;
 
+        // Enable only after the backlog observation and validation
+        // have been adapted to the new consumer pipeline.
+        private static readonly bool BacklogPredictionEnabled = false;
+
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
             logger.LogInformation(
@@ -142,6 +146,37 @@ namespace RabbitMQ.MarkovAnalytics.AnalyticsService
                     calibration.Status,
                     calibration.Reason,
                     observation.TotalSampledOutcomes);
+
+                return;
+            }
+
+            if (!BacklogPredictionEnabled)
+            {
+                analyticsMetrics.PublishCalibration(calibration);
+
+                logger.LogInformation(
+                    """
+                    === SERVICE SLOT CALIBRATION ===
+                    Evaluation time: {EvaluationTime:O}
+                    Mean attempt duration: {MeanAttemptDurationMs:F3} ms
+                    Mean service slot duration: {MeanServiceSlotDurationMs:F3} ms
+                    Sampled attempt rate: {SampledAttemptRate:F3}/s
+                    Service slot attempt rate: {ServiceSlotAttemptRate:F3}/s
+                    Completed attempt rate: {CompletedAttemptRate:F3}/s
+                    Estimated service rate: {ServiceRate:F3}/s
+                    Estimated capacity: {Capacity:F3}/s
+                    Consumers: {ConsumerCount}
+                    Backlog prediction: temporarily disabled
+                    """,
+                    observation.EvaluationTime,
+                    observation.MeanAttemptDurationMs,
+                    observation.MeanServiceSlotDurationMs,
+                    observation.SampledAttemptRate,
+                    observation.ServiceSlotAttemptRate,
+                    observation.CompletedAttemptRate,
+                    parameters.Load.ServiceRatePerConsumer,
+                    parameters.Load.ServiceRatePerConsumer * parameters.Load.ConsumerCount,
+                    parameters.Load.ConsumerCount);
 
                 return;
             }

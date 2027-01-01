@@ -1,4 +1,5 @@
 ﻿using RabbitMQ.MarkovAnalytics.Engine.Analysis;
+using RabbitMQ.MarkovAnalytics.Observability.Calibration;
 using System.Diagnostics.Metrics;
 
 namespace RabbitMQ.MarkovAnalytics.Observability.Telemetry
@@ -10,6 +11,8 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Telemetry
         private readonly Meter _meter = new(MeterName);
 
         private PredictionSnapshot? _snapshot;
+
+        private ModelCalibrationResult? _calibrationSnapshot;
 
         public AnalyticsMetrics()
         {
@@ -69,6 +72,18 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Telemetry
             Register("sampled_backlog_truncation_error_bound", snapshot => snapshot.Result.SampledBacklogRisk?.TotalTruncationErrorBound);
             Register("sampled_backlog_observation_count", snapshot => snapshot.Result.SampledBacklogRisk?.ObservationCount);
             Register("sampled_backlog_risk_numerically_valid", snapshot => snapshot.Result.IsSampledBacklogRiskNumericallyUsable ? 1.0 : 0.0);
+
+            // Calibration metrics.
+
+            _meter.CreateObservableGauge<double>("markov.analytics.calibration.valid", () => Volatile.Read(ref _calibrationSnapshot) is null ? 0.0 : 1.0, 
+                description: "Whether the latest service rate calibration is valid.");
+
+            RegisterCalibration("evaluation_timestamp", c => c.Observation.EvaluationTime.ToUnixTimeSeconds(), unit: "s");
+            RegisterCalibration("mean_service_slot_duration", c => c.Observation.MeanServiceSlotDurationMs, unit: "ms");
+            RegisterCalibration("mean_attempt_duration", c => c.Observation.MeanAttemptDurationMs, unit: "ms");
+            RegisterCalibration("service_slot_attempt_rate_per_second", c => c.Observation.ServiceSlotAttemptRate);
+            RegisterCalibration("service_rate_per_second", c => c.Parameters!.Load.ServiceRatePerConsumer);
+            RegisterCalibration("capacity_per_second", c => c.Parameters!.Load.ServiceRatePerConsumer * c.Parameters.Load.ConsumerCount);
         }
 
         public void Publish(RabbitMqAnalyticsResult result, DateTimeOffset evaluationTime)
@@ -83,6 +98,7 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Telemetry
         public void MarkUnavailable()
         {
             Volatile.Write(ref _snapshot, null);
+            Volatile.Write(ref _calibrationSnapshot, null);
         }
 
         private void Register(string name, Func<PredictionSnapshot, double?> selector, string? unit = null)
@@ -100,6 +116,43 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Telemetry
             }
 
             double? value = selector(snapshot);
+
+            if (value.HasValue && double.IsFinite(value.Value))
+            {
+                yield return new Measurement<double>(value.Value);
+            }
+        }
+
+        public void PublishCalibration(ModelCalibrationResult calibration)
+        {
+            ArgumentNullException.ThrowIfNull(calibration);
+
+            if (!calibration.IsCalibrated)
+            {
+                MarkUnavailable(); 
+                
+                return;
+            }
+
+            // Backlog predictions are temporarily unavailable.
+            Volatile.Write(ref _snapshot, null);
+
+            Volatile.Write(ref _calibrationSnapshot, calibration);
+        }
+
+        private void RegisterCalibration(string name, Func<ModelCalibrationResult, double?> selector, string? unit = null)
+        {
+            _meter.CreateObservableGauge<double>($"markov.analytics.calibration.{name}", () => ObserveCalibration(selector), unit: unit);
+        }
+
+        private IEnumerable<Measurement<double>> ObserveCalibration(
+            Func<ModelCalibrationResult, double?> selector)
+        {
+            var calibration = Volatile.Read(ref _calibrationSnapshot);
+
+            if (calibration is null) yield break;
+
+            double? value = selector(calibration);
 
             if (value.HasValue && double.IsFinite(value.Value))
             {

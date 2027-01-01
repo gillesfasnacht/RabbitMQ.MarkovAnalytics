@@ -144,8 +144,7 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
                 try
                 {
-                    if (stoppingToken.IsCancellationRequested)
-                        return;
+                    if (stoppingToken.IsCancellationRequested) return;
 
                     await ProcessMessageAsync(channel, delivery, consumerName,
                         durationSampler, outcomeSampler, ReleaseProcessing, acknowledgements, stoppingToken, drain.Token);

@@ -25,6 +25,8 @@
                 Tag(Rate("markov_producer_messages_published_total"),"producer_rate"),
                 Tag(Rate("markov_consumer_attempt_duration_milliseconds_count"), "completed_attempt_rate"),
                 Tag(Rate("markov_consumer_attempt_duration_milliseconds_sum"), "attempt_duration_sum_rate"),
+                Tag(ServiceSlotRate("markov_consumer_service_slot_duration_milliseconds_count"), "service_slot_attempt_rate"),
+                Tag(ServiceSlotRate("markov_consumer_service_slot_duration_milliseconds_sum"), "service_slot_duration_sum_rate"),
                 Tag(CountOutcome("success"), "sampled_success_count"),
                 Tag(CountOutcome("retry"), "sampled_retry_count"),
                 Tag(CountOutcome("failure"), "sampled_failure_count"),
@@ -41,8 +43,7 @@
         private static string Rate(string metric) => $"sum(rate({metric}[{WindowMinutes}m]))";
 
         private static string CountOutcome(string outcome) =>
-            $"sum(increase(markov_consumer_outcomes_sampled_total" +
-            $"{{outcome=\"{outcome}\"}}[{WindowMinutes}m]))";
+            $"sum(increase(markov_consumer_outcomes_sampled_total" + $"{{outcome=\"{outcome}\"}}[{WindowMinutes}m]))";
 
         private static string QueueMetric(string metric) => $"sum({metric}{QueueSelector}{LeaderFilter})";
 
@@ -56,5 +57,7 @@
             """;
 
         private static string QueueTimestamp(string metric) => $"timestamp({metric}{QueueSelector}){LeaderFilter}";
+
+        private static string ServiceSlotRate(string metric) => $"sum(rate({metric}{{job=\"consumer\",kind=\"attempt\"}}[{WindowMinutes}m]))";
     }
 }

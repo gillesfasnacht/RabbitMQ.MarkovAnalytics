@@ -53,7 +53,9 @@ namespace RabbitMQ.MarkovAnalytics.Observability.Observations
                 UnacknowledgedMessages: ReadCount(measurements, "unacked_messages"),
                 ConsumerCount: (int)consumerCount)
                 {
-                    ScrapeTimestamp = scrapeTimestamp
+                    ScrapeTimestamp = scrapeTimestamp,
+                    ServiceSlotAttemptRate = ReadMeasurement(measurements, "service_slot_attempt_rate"),
+                    ServiceSlotDurationSumRate = ReadMeasurement(measurements, "service_slot_duration_sum_rate")
                 };
         }
 

@@ -33,8 +33,7 @@ public sealed class ConsumerStageMetrics
 
         Interlocked.Decrement(ref _pending);
 
-        if (!completed)
-            return;
+        if (!completed) return;
 
         try
         {

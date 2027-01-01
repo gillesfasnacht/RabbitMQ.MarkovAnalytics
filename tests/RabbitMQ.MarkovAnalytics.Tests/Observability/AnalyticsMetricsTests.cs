@@ -1,6 +1,8 @@
 ﻿using RabbitMQ.MarkovAnalytics.Engine.Analysis;
 using RabbitMQ.MarkovAnalytics.Engine.Markov;
 using RabbitMQ.MarkovAnalytics.Observability.Telemetry;
+using RabbitMQ.MarkovAnalytics.Observability.Calibration;
+using RabbitMQ.MarkovAnalytics.Observability.Observations;
 using System.Diagnostics.Metrics;
 using Xunit;
 
@@ -131,6 +133,51 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Observability
             listener.RecordObservableInstruments();
 
             return measurements;
+        }
+
+        [Fact]
+        public void PublishCalibration_ReportsCapacityButNotPrediction()
+        {
+            using var metrics = new AnalyticsMetrics();
+
+            var observation = new RabbitMqObservation(
+                EvaluationTime: EvaluationTime,
+                MeasurementWindow: TimeSpan.FromMinutes(5),
+                InitialArrivalRate: 176.4,
+                CompletedAttemptRate: 180.0,
+                AttemptDurationSumRate: 11700.0,
+                SuccessCount: 52380.0,
+                RetryCount: 1080.0,
+                FailureCount: 540.0,
+                ReadyMessages: 2,
+                UnacknowledgedMessages: 45,
+                ConsumerCount: 6)
+            {
+                ServiceSlotAttemptRate = 180.0,
+                ServiceSlotDurationSumRate = 4590.0
+            };
+
+            var options = new ModelCalibrationOptions(MaxRetries: 3, QueueThreshold: 20, PredictionHorizon: TimeSpan.FromSeconds(30));
+
+            var calibration = new ModelCalibrationService().Calibrate(observation, options);
+
+            Assert.True(calibration.IsCalibrated);
+
+            metrics.Publish(CreatePrediction(), EvaluationTime);
+            metrics.PublishCalibration(calibration);
+
+            var measurements = ReadMeasurements();
+
+            Assert.Equal(1.0, measurements["markov.analytics.calibration.valid"]);
+            Assert.Equal(0.0, measurements["markov.analytics.prediction.valid"]);
+            Assert.Equal(1000.0 / 25.5, measurements["markov.analytics.calibration.service_rate_per_second"], 10);
+            Assert.False(measurements.ContainsKey("markov.analytics.backlog_risk"));
+
+            metrics.MarkUnavailable();
+
+            measurements = ReadMeasurements();
+
+            Assert.Equal(0.0, measurements["markov.analytics.calibration.valid"]);
         }
     }
 }

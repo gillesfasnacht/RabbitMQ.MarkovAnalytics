@@ -6,6 +6,7 @@
         NoConsumers,
         InsufficientSamples,
         InconsistentAttemptRates,
-        InvalidObservation
+        InvalidObservation,
+        InconsistentServiceSlotRates
     }
 }

@@ -15,13 +15,18 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Observability
                 MeasurementWindow: TimeSpan.FromMinutes(5),
                 InitialArrivalRate: 176.4,
                 CompletedAttemptRate: 180.0,
-                AttemptDurationSumRate: 4590.0,
+                AttemptDurationSumRate: 11700.0, // AttemptDurationSumRate: 4590.0,
                 SuccessCount: 52380.0,
                 RetryCount: 1080.0,
                 FailureCount: 540.0,
                 ReadyMessages: 2,
                 UnacknowledgedMessages: 3,
-                ConsumerCount: 6);
+                ConsumerCount: 6)
+                {
+                    ServiceSlotAttemptRate = 180.0,
+
+                    ServiceSlotDurationSumRate = 4590.0
+                };
 
         private static ModelCalibrationOptions CreateOptions() =>
             new(
@@ -32,9 +37,7 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Observability
         [Fact]
         public void Calibrate_ValidObservation_BuildsParameters()
         {
-            var result = _service.Calibrate(
-                CreateObservation(),
-                CreateOptions());
+            var result = _service.Calibrate(CreateObservation(), CreateOptions());
 
             Assert.True(result.IsCalibrated);
             Assert.Equal(CalibrationStatus.Calibrated, result.Status);
@@ -61,7 +64,6 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Observability
             Assert.True(calibration.IsCalibrated);
 
             var model = new RabbitMqAnalyticsModel();
-
             var result = model.Calculate(calibration.Parameters!, cancellationToken: TestContext.Current.CancellationToken);
 
             Assert.True(result.IsStable);
@@ -206,16 +208,57 @@ namespace RabbitMQ.MarkovAnalytics.Tests.Observability
             Assert.Equal(CalibrationStatus.InvalidObservation, result.Status);
         }
 
+        [Fact]
+        public void Calibrate_InsufficientServiceSlotSamples_IsRejected()
+        {
+            var observation = CreateObservation() with
+            {
+                ServiceSlotAttemptRate = 1.0,
+                ServiceSlotDurationSumRate = 25.5
+            };
+
+            var result = _service.Calibrate(
+                observation,
+                CreateOptions());
+
+            Assert.Equal(
+                CalibrationStatus.InsufficientSamples,
+                result.Status);
+        }
+
+        [Fact]
+        public void Calibrate_InconsistentServiceSlotRates_IsRejected()
+        {
+            var observation = CreateObservation() with
+            {
+                ServiceSlotAttemptRate = 160.0,
+                ServiceSlotDurationSumRate = 4080.0
+            };
+
+            var result = _service.Calibrate(observation, CreateOptions());
+
+            Assert.Equal(CalibrationStatus.InconsistentServiceSlotRates, result.Status);
+        }
+
+        [Fact]
+        public void Calibrate_InvalidServiceSlotDuration_IsRejected()
+        {
+            var observation = CreateObservation() with
+            {
+                ServiceSlotDurationSumRate = 0
+            };
+
+            var result = _service.Calibrate(observation, CreateOptions());
+
+            Assert.Equal(CalibrationStatus.InvalidObservation, result.Status);
+        }
+
         [Theory]
         [InlineData(-1, 20, 0.80, 1000)]
         [InlineData(3, 0, 0.80, 1000)]
         [InlineData(3, 20, 1.0, 1000)]
         [InlineData(3, 20, 0.80, 0)]
-        public void Calibrate_InvalidOptions_Throws(
-            int maxRetries,
-            int queueThreshold,
-            double targetUtilization,
-            int minimumSampleCount)
+        public void Calibrate_InvalidOptions_Throws(int maxRetries, int queueThreshold, double targetUtilization, int minimumSampleCount)
         {
             var options = new ModelCalibrationOptions(
                 MaxRetries: maxRetries,

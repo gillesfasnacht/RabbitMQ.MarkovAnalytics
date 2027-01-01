@@ -4,7 +4,7 @@ using RabbitMQ.MarkovAnalytics.Engine.Validation;
 using RabbitMQ.MarkovAnalytics.Engine.Validation.Statistics;
 using Xunit;
 
-namespace RabbitMQ.MarkovAnalytics.Tests
+namespace RabbitMQ.MarkovAnalytics.Tests.Validation
 {
     public sealed class SampledBacklogPredictionValidatorTests
     {

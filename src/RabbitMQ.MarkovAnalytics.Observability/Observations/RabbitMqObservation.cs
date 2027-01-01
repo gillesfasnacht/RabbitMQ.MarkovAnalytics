@@ -19,6 +19,12 @@
 
         public double? MeanAttemptDurationMs => CompletedAttemptRate > 0 ? AttemptDurationSumRate / CompletedAttemptRate : null;
 
+        public double ServiceSlotAttemptRate { get; init; }
+
+        public double ServiceSlotDurationSumRate { get; init; }
+
+        public double? MeanServiceSlotDurationMs => ServiceSlotAttemptRate > 0 ? ServiceSlotDurationSumRate / ServiceSlotAttemptRate : null;
+
         public long InitialSystemMessages => checked(ReadyMessages + UnacknowledgedMessages);
 
         public DateTimeOffset? ScrapeTimestamp { get; init; }
