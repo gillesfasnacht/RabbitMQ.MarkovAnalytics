@@ -127,4 +127,81 @@ public sealed class ConsumerMetricsTests
 
         Assert.Equal(0L, metrics.BusyServiceSlots);
     }
+
+    [Fact]
+    public void ServiceSlotSystem_TracksPopulationAndConservation()
+    {
+        using var metrics = new ConsumerMetrics();
+
+        Assert.Equal(0L, metrics.ServiceSlotSystemMessages);
+        Assert.Equal(0L, metrics.ServiceSlotSystemArrivals);
+        Assert.Equal(0L, metrics.ServiceSlotSystemDepartures);
+
+        metrics.EnterServiceSlotSystem();
+        metrics.EnterServiceSlotSystem();
+        metrics.EnterServiceSlotSystem();
+
+        Assert.Equal(3L, metrics.ServiceSlotSystemMessages);
+        Assert.Equal(3L, metrics.ServiceSlotSystemArrivals);
+        Assert.Equal(0L, metrics.ServiceSlotSystemDepartures);
+
+        metrics.LeaveServiceSlotSystem();
+
+        Assert.Equal(2L, metrics.ServiceSlotSystemMessages);
+        Assert.Equal(1L, metrics.ServiceSlotSystemDepartures);
+
+        metrics.LeaveServiceSlotSystem();
+        metrics.LeaveServiceSlotSystem();
+
+        Assert.Equal(0L, metrics.ServiceSlotSystemMessages);
+        Assert.Equal(3L, metrics.ServiceSlotSystemArrivals);
+        Assert.Equal(3L, metrics.ServiceSlotSystemDepartures);
+
+        Assert.Equal(metrics.ServiceSlotSystemArrivals - metrics.ServiceSlotSystemDepartures, metrics.ServiceSlotSystemMessages);
+    }
+
+    [Fact]
+    public void ServiceSlotSystem_ExcludesPendingPersistence()
+    {
+        using var metrics = new ConsumerMetrics();
+
+        metrics.EnterServiceSlotSystem();
+        metrics.EnterServiceSlot();
+
+        Assert.Equal(1L, metrics.ServiceSlotSystemMessages);
+        Assert.Equal(1L, metrics.BusyServiceSlots);
+
+        long persistenceStart = metrics.Persistence.Start();
+
+        metrics.LeaveServiceSlot();
+        metrics.LeaveServiceSlotSystem();
+
+        Assert.Equal(0L, metrics.ServiceSlotSystemMessages);
+        Assert.Equal(0L, metrics.BusyServiceSlots);
+
+        Assert.Equal(1L, metrics.Persistence.Pending);
+
+        metrics.Persistence.Stop(persistenceStart, completed: true);
+
+        Assert.Equal(0L, metrics.Persistence.Pending);
+        Assert.Equal(0L, metrics.ServiceSlotSystemMessages);
+    }
+
+    [Fact]
+    public void ServiceSlotSystem_SupportsConcurrentOperations()
+    {
+        using var metrics = new ConsumerMetrics();
+
+        const int operations = 10_000;
+
+        Parallel.For(0, operations, _ =>
+        {
+            metrics.EnterServiceSlotSystem();
+            metrics.LeaveServiceSlotSystem();
+        });
+
+        Assert.Equal(0L, metrics.ServiceSlotSystemMessages);
+        Assert.Equal((long)operations, metrics.ServiceSlotSystemArrivals);
+        Assert.Equal((long)operations, metrics.ServiceSlotSystemDepartures);
+    }
 }

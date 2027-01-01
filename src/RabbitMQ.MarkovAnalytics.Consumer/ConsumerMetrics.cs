@@ -46,6 +46,18 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
         public long BusyServiceSlots => Interlocked.Read(ref _busyServiceSlots);
 
+        private long _serviceSlotSystemMessages;
+
+        private long _serviceSlotSystemArrivals;
+
+        private long _serviceSlotSystemDepartures;
+
+        public long ServiceSlotSystemMessages => Interlocked.Read(ref _serviceSlotSystemMessages);
+
+        public long ServiceSlotSystemArrivals => Interlocked.Read(ref _serviceSlotSystemArrivals);
+
+        public long ServiceSlotSystemDepartures => Interlocked.Read(ref _serviceSlotSystemDepartures);
+
         public ConsumerMetrics()
         {
             ReceivedMessages = _meter.CreateCounter<long>("markov.consumer.messages.received", unit: "{message}");
@@ -76,7 +88,26 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
                 "markov.consumer.settlement.pending",
                 "markov.consumer.settlement.duration",
                 "Deliveries awaiting completion of ACK or NACK on the client.");
-            _meter.CreateObservableGauge<long>("markov.consumer.service_slot.busy", () => BusyServiceSlots, unit: "{slot}", description: "Number of currently occupied consumer processing slots.");
+            _meter.CreateObservableGauge<long>(
+                "markov.consumer.service_slot.busy", 
+                () => BusyServiceSlots, 
+                unit: "{slot}", 
+                description: "Number of currently occupied consumer processing slots.");
+            _meter.CreateObservableGauge<long>(
+                "markov.consumer.service_slot.system.messages", 
+                () => ServiceSlotSystemMessages, 
+                unit: "{message}", 
+                description: "Number of admitted deliveries waiting for or occupying a processing slot.");
+            _meter.CreateObservableCounter<long>(
+                "markov.consumer.service_slot.system.arrivals",
+                () => ServiceSlotSystemArrivals,
+                unit: "{message}",
+                description: "Total deliveries admitted into the local processing slot system.");
+            _meter.CreateObservableCounter<long>(
+                "markov.consumer.service_slot.system.departures",
+                () => ServiceSlotSystemDepartures,
+                unit: "{message}",
+                description: "Total deliveries that have left the local processing slot system.");
         }
 
         public ConsumerMetrics(DeliveryHistory history) : this()
@@ -127,6 +158,18 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
         public void LeaveServiceSlot()
         {
             Interlocked.Decrement(ref _busyServiceSlots);
+        }
+
+        public void EnterServiceSlotSystem()
+        {
+            Interlocked.Increment(ref _serviceSlotSystemMessages);
+            Interlocked.Increment(ref _serviceSlotSystemArrivals);
+        }
+
+        public void LeaveServiceSlotSystem()
+        {
+            Interlocked.Decrement(ref _serviceSlotSystemMessages);
+            Interlocked.Increment(ref _serviceSlotSystemDepartures);
         }
     }
 }

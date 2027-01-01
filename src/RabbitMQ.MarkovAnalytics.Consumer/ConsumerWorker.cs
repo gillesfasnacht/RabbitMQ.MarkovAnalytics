@@ -95,6 +95,8 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
             {
                 long waitStart = metrics.ServiceSlotWait.Start();
 
+                metrics.EnterServiceSlotSystem();
+
                 bool callbackAcquired = false;
                 bool slotAcquired = false;
 
@@ -116,7 +118,12 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
                 }
                 catch
                 {
-                    if (callbackAcquired) callbacks.Release();
+                    metrics.LeaveServiceSlotSystem();
+
+                    if (callbackAcquired)
+                    {
+                        callbacks.Release();
+                    }
 
                     throw;
                 }
@@ -129,13 +136,17 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
                 void ReleaseProcessing(bool sampledAttempt)
                 {
-                    if (released) return;
+                    if (released)
+                    {
+                        return;
+                    }
 
                     released = true;
 
                     double durationMilliseconds = Stopwatch.GetElapsedTime(serviceSlotStart).TotalMilliseconds;
 
                     metrics.LeaveServiceSlot();
+                    metrics.LeaveServiceSlotSystem();
 
                     processing.Release();
 
@@ -144,10 +155,21 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
                 try
                 {
-                    if (stoppingToken.IsCancellationRequested) return;
+                    if (stoppingToken.IsCancellationRequested)
+                    {
+                        return;
+                    }
 
-                    await ProcessMessageAsync(channel, delivery, consumerName,
-                        durationSampler, outcomeSampler, ReleaseProcessing, acknowledgements, stoppingToken, drain.Token);
+                    await ProcessMessageAsync(
+                        channel,
+                        delivery,
+                        consumerName,
+                        durationSampler,
+                        outcomeSampler,
+                        ReleaseProcessing,
+                        acknowledgements,
+                        stoppingToken,
+                        drain.Token);
                 }
                 catch (AlreadyClosedException ex) when (RabbitMqShutdown.IsExpected(ex, stoppingToken))
                 {
