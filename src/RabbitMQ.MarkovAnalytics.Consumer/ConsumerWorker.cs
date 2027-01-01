@@ -2,10 +2,10 @@
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 using RabbitMQ.Client.Exceptions;
-using RabbitMQ.MarkovAnalytics.Messaging;
 using RabbitMQ.MarkovAnalytics.Consumer.Processing;
 using RabbitMQ.MarkovAnalytics.Contracts;
 using RabbitMQ.MarkovAnalytics.Contracts.Configuration;
+using RabbitMQ.MarkovAnalytics.Messaging;
 using RabbitMQ.MarkovAnalytics.Messaging.Topology;
 using RabbitMQ.MarkovAnalytics.Statistics;
 using System.Diagnostics;
@@ -35,6 +35,7 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
             logger.LogInformation("Starting {ConsumerCount} RabbitMQ consumers.", _options.Consumer.ConsumerCount);
 
             using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+
             var tasks = Enumerable
                 .Range(1, _options.Consumer.ConsumerCount)
                 .Select(index => RunConsumerAsync(index, lifetime.Token))
@@ -50,10 +51,13 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
         private async Task DispatchRetriesAsync(CancellationToken token)
         {
             var options = new CreateChannelOptions(true, true);
+
             await using var channel = await connection.CreateChannelAsync(options, token);
+
             while (!token.IsCancellationRequested)
             {
                 var retry = await history.NextRetryAsync(token);
+
                 await PublishRetryAsync(channel, retry, token);
                 await history.ConfirmRetryAsync(retry);
             }
@@ -69,6 +73,7 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
             var outcomeSampler = new ProcessingOutcomeSampler(unchecked(seed + 1));
 
             ushort concurrency = Math.Min((ushort)8, _options.Consumer.PrefetchCount);
+
             await using var channel = await connection.CreateChannelAsync(
                 new CreateChannelOptions(false, false, consumerDispatchConcurrency: concurrency), stoppingToken);
 
@@ -80,6 +85,7 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
             using var drain = new CancellationTokenSource();
             using var registration = stoppingToken.Register(() => drain.CancelAfter(TimeSpan.FromSeconds(5)));
+
             var callbacks = new SemaphoreSlim(concurrency, concurrency);
             var processing = new SemaphoreSlim(1, 1);
             var acknowledgements = new SemaphoreSlim(1, 1);
@@ -87,22 +93,49 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
             consumer.ReceivedAsync += async (_, delivery) =>
             {
-                // Leave queued deliveries unacknowledged for RabbitMQ to requeue on close.
-                await callbacks.WaitAsync();
-                await processing.WaitAsync();
+                long waitStart = metrics.ServiceSlotWait.Start();
 
-                long serviceSlotStart = Stopwatch.GetTimestamp();
+                bool callbackAcquired = false;
+                bool slotAcquired = false;
+
+                long serviceSlotStart;
+
+                try
+                {
+                    await callbacks.WaitAsync();
+
+                    callbackAcquired = true;
+
+                    await processing.WaitAsync();
+
+                    serviceSlotStart = Stopwatch.GetTimestamp();
+
+                    metrics.EnterServiceSlot();
+
+                    slotAcquired = true;
+                }
+                catch
+                {
+                    if (callbackAcquired) callbacks.Release();
+
+                    throw;
+                }
+                finally
+                {
+                    metrics.ServiceSlotWait.Stop(waitStart, slotAcquired);
+                }
 
                 bool released = false;
 
                 void ReleaseProcessing(bool sampledAttempt)
                 {
-                    if (released)
-                        return;
+                    if (released) return;
 
                     released = true;
 
                     double durationMilliseconds = Stopwatch.GetElapsedTime(serviceSlotStart).TotalMilliseconds;
+
+                    metrics.LeaveServiceSlot();
 
                     processing.Release();
 
@@ -192,25 +225,42 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
         {
             async ValueTask SettleAsync(bool ack, bool requeue = false)
             {
-                await acknowledgements.WaitAsync(cancellationToken);
+                long settlementStart = metrics.Settlement.Start();
+
+                bool lockAcquired = false;
+                bool completed = false;
 
                 try
                 {
+                    await acknowledgements.WaitAsync(cancellationToken);
+
+                    lockAcquired = true;
+
                     if (ack)
+                    {
                         await channel.BasicAckAsync(delivery.DeliveryTag, false, cancellationToken);
+                    }
                     else
+                    {
                         await channel.BasicNackAsync(delivery.DeliveryTag, false, requeue, cancellationToken);
+                    }
+
+                    completed = true;
                 }
                 finally
                 {
-                    acknowledgements.Release();
+                    if (lockAcquired) acknowledgements.Release();
+
+                    metrics.Settlement.Stop(settlementStart, completed);
                 }
             }
 
             long attemptStart = Stopwatch.GetTimestamp();
 
             bool attemptCompleted = false;
+
             ExperimentMessage? owned = null;
+
             bool processed = false;
 
             metrics.ReceivedMessages.Add(1);
@@ -223,6 +273,7 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
                 if (message is null || message.MessageId == Guid.Empty || message.Attempt < 1)
                 {
                     logger.LogError("Invalid message identity or attempt in {ConsumerName}.", consumerName);
+
                     await SettleAsync(ack: false, requeue: false);
 
                     metrics.RejectedMessages.Add(1);
@@ -267,25 +318,44 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
                 bool retry = outcome == ProcessingOutcome.Retry && message.Attempt <= _options.Consumer.MaxRetries;
                 bool reject = outcome != ProcessingOutcome.Success && !retry;
-                var saved = retry
-                    ? history.ScheduleRetryAsync(message)
-                    : history.CompleteAsync(message.MessageId, message.Attempt, reject, publication);
 
-                // Only persistence can overlap the next simulated processing operation.
-                releaseProcessing(true);
+                long persistenceStart = metrics.Persistence.Start();
 
-                await saved;
+                bool persistenceCompleted = false;
 
-                processed = true;
+                try
+                {
+                    var saved = retry
+                        ? history.ScheduleRetryAsync(message)
+                        : history.CompleteAsync(
+                            message.MessageId,
+                            message.Attempt,
+                            reject,
+                            publication);
+
+                    // Keep the existing processing/persistence overlap.
+                    releaseProcessing(true);
+
+                    await saved;
+
+                    processed = true;
+                    persistenceCompleted = true;
+                }
+                finally
+                {
+                    metrics.Persistence.Stop(persistenceStart, persistenceCompleted);
+                }
 
                 if (reject)
                 {
                     await SettleAsync(ack: false);
+
                     metrics.RejectedMessages.Add(1);
                 }
                 else
                 {
                     await SettleAsync(ack: true);
+
                     if (retry)
                         metrics.RetriedMessages.Add(1);
                     else
@@ -336,6 +406,7 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
                     if (processed)
                         logger.LogDebug("Processed {MessageId} attempt {Attempt}", owned.MessageId, owned.Attempt);
                 }
+
                 if (attemptCompleted)
                 {
                     metrics.AttemptDuration.Record(Stopwatch.GetElapsedTime(attemptStart).TotalMilliseconds);

@@ -36,6 +36,16 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
         public Histogram<double> ServiceSlotDuration { get; }
 
+        public ConsumerStageMetrics ServiceSlotWait { get; }
+
+        public ConsumerStageMetrics Persistence { get; }
+
+        public ConsumerStageMetrics Settlement { get; }
+
+        private long _busyServiceSlots;
+
+        public long BusyServiceSlots => Interlocked.Read(ref _busyServiceSlots);
+
         public ConsumerMetrics()
         {
             ReceivedMessages = _meter.CreateCounter<long>("markov.consumer.messages.received", unit: "{message}");
@@ -51,6 +61,22 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
             SampledOutcomes = _meter.CreateCounter<long>("markov.consumer.outcomes.sampled", unit: "{message}", description: "Sampled processing outcomes before retry policy.");
             AttemptDuration = _meter.CreateHistogram<double>("markov.consumer.attempt.duration", unit: "ms", description: "Full duration of a completed message attempt.");
             ServiceSlotDuration = _meter.CreateHistogram<double>("markov.consumer.service_slot.duration", unit: "ms", description: "Duration for which a consumer processing slot is occupied.");
+            ServiceSlotWait = new ConsumerStageMetrics(
+                _meter,
+                "markov.consumer.service_slot.waiting",
+                "markov.consumer.service_slot.wait.duration",
+                "Deliveries waiting for a processing slot after callback entry.");
+            Persistence = new ConsumerStageMetrics(
+                _meter,
+                "markov.consumer.persistence.pending",
+                "markov.consumer.persistence.duration",
+                "Message attempts awaiting durable persistence.");
+            Settlement = new ConsumerStageMetrics(
+                _meter,
+                "markov.consumer.settlement.pending",
+                "markov.consumer.settlement.duration",
+                "Deliveries awaiting completion of ACK or NACK on the client.");
+            _meter.CreateObservableGauge<long>("markov.consumer.service_slot.busy", () => BusyServiceSlots, unit: "{slot}", description: "Number of currently occupied consumer processing slots.");
         }
 
         public ConsumerMetrics(DeliveryHistory history) : this()
@@ -91,6 +117,16 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
             {
                 SampledOutcomes.Add(0, new KeyValuePair<string, object?>("outcome", outcome));
             }
+        }
+
+        public void EnterServiceSlot()
+        {
+            Interlocked.Increment(ref _busyServiceSlots);
+        }
+
+        public void LeaveServiceSlot()
+        {
+            Interlocked.Decrement(ref _busyServiceSlots);
         }
     }
 }
