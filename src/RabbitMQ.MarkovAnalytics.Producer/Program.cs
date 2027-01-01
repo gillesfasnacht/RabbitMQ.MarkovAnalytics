@@ -1,4 +1,5 @@
 using RabbitMQ.MarkovAnalytics.Contracts.Configuration;
+using RabbitMQ.MarkovAnalytics.Messaging;
 using RabbitMQ.MarkovAnalytics.Messaging.Topology;
 using RabbitMQ.MarkovAnalytics.Producer;
 
@@ -30,6 +31,7 @@ builder.Services.AddOpenTelemetry()
     .WithMetrics(metrics =>
     {
         metrics.AddMeter(ProducerMetrics.MeterName);
+        metrics.AddMeter(SqliteTransactionMetrics.MeterName);
     });
 
 builder.Services.AddHostedService<ProducerWorker>();

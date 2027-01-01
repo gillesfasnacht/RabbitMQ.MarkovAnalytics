@@ -1,5 +1,7 @@
 using Microsoft.Data.Sqlite;
 using RabbitMQ.MarkovAnalytics.Contracts;
+using RabbitMQ.MarkovAnalytics.Messaging;
+using System.Diagnostics;
 using System.Text.Json;
 using System.Threading.Channels;
 
@@ -27,6 +29,9 @@ public sealed class SqliteOutbox : IAsyncDisposable
     private long _pendingCount;
 
     public long PendingCount => Interlocked.Read(ref _pendingCount);
+
+    // Metrics are optional, but they are cheap to maintain.
+    private readonly SqliteTransactionMetrics _transactionMetrics;
 
     public SqliteOutbox(string path)
     {
@@ -63,6 +68,8 @@ public sealed class SqliteOutbox : IAsyncDisposable
             command.CommandText = "SELECT COUNT(*) FROM outbox";
 
             _pendingCount = (long)command.ExecuteScalar()!;
+
+            _transactionMetrics = new SqliteTransactionMetrics("markov.producer.outbox");
 
             _writer = Task.Run(WriteBatchesAsync);
         }
@@ -150,10 +157,15 @@ public sealed class SqliteOutbox : IAsyncDisposable
                 while (_writes.Reader.TryRead(out var more)) batch.Add(more);
             }
 
+            double transactionDurationMs;
+            double commitDurationMs;
+
             try
             {
                 lock (_gate)
                 {
+                    long transactionStart = Stopwatch.GetTimestamp();
+
                     using var transaction = _connection.BeginTransaction();
 
                     insert.Transaction = transaction;
@@ -177,18 +189,29 @@ public sealed class SqliteOutbox : IAsyncDisposable
                         pendingDelta += item.Body is null ? -1 : 1;
                     }
 
+                    long commitStart = Stopwatch.GetTimestamp();
+
                     transaction.Commit();
+
+                    long commitEnd = Stopwatch.GetTimestamp();
+
+                    commitDurationMs = Stopwatch.GetElapsedTime(commitStart, commitEnd).TotalMilliseconds;
+                    transactionDurationMs = Stopwatch.GetElapsedTime(transactionStart, commitEnd).TotalMilliseconds;
 
                     Interlocked.Add(ref _pendingCount, pendingDelta);
                 }
-
-                foreach (var item in batch) item.Committed.SetResult();
             }
             catch (Exception error)
             {
-                // Every operation in the transaction failed, including earlier inserts.
                 foreach (var item in batch) item.Committed.SetException(error);
+
+                continue;
             }
+
+            // No telemetry inside the database lock.
+            _transactionMetrics.RecordCommitted(transactionDurationMs, commitDurationMs, batch.Count);
+
+            foreach (var item in batch) item.Committed.SetResult();
         }
     }
 
@@ -198,5 +221,7 @@ public sealed class SqliteOutbox : IAsyncDisposable
 
         await _writer;
         await _connection.DisposeAsync();
+
+        _transactionMetrics.Dispose();
     }
 }

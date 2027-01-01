@@ -1,6 +1,7 @@
-using RabbitMQ.MarkovAnalytics.Contracts;
-using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using RabbitMQ.MarkovAnalytics.Contracts;
+using System.Diagnostics;
+using System.Text.Json;
 using System.Threading.Channels;
 
 namespace RabbitMQ.MarkovAnalytics.Messaging;
@@ -42,6 +43,9 @@ public sealed class DeliveryHistory : IAsyncDisposable
     private long _pendingRetryCount;
 
     public long PendingRetryCount => Interlocked.Read(ref _pendingRetryCount);
+
+    // Metrics are optional, but they are cheap to maintain.
+    private readonly SqliteTransactionMetrics _transactionMetrics;
 
     public DeliveryHistory(string path, int capacity = 100_000)
     {
@@ -125,6 +129,8 @@ public sealed class DeliveryHistory : IAsyncDisposable
                     _pendingRetryCount++;
                 }
             }
+
+            _transactionMetrics = new SqliteTransactionMetrics("markov.consumer.inbox");
 
             _writer = Task.Run(WriteBatchesAsync);
         }
@@ -267,9 +273,11 @@ public sealed class DeliveryHistory : IAsyncDisposable
                 while (batch.Count < 64 && _writes.Reader.TryRead(out var item)) batch.Add(item);
             }
 
+            (double TransactionMs, double CommitMs) timings;
+
             try
             {
-                Save(batch, insert, trim, state);
+                timings = Save(batch, insert, trim, state);
             }
 
             catch (Exception error)
@@ -279,6 +287,8 @@ public sealed class DeliveryHistory : IAsyncDisposable
 
                 continue;
             }
+
+            _transactionMetrics.RecordCommitted(timings.TransactionMs, timings.CommitMs, batch.Count);
 
             // Only committed decisions may unblock duplicates or permit an AMQP acknowledgement.
             lock (_gate)
@@ -304,8 +314,10 @@ public sealed class DeliveryHistory : IAsyncDisposable
     private static string Outcome(Completion item) => item.Retry is not null ? "retry" :
         item.Decision == DeliveryDecision.Reject ? "rejected" : "success";
 
-    private void Save(List<Completion> batch, SqliteCommand insert, SqliteCommand trim, SqliteCommand state)
+    private (double TransactionMs, double CommitMs) Save(List<Completion> batch, SqliteCommand insert, SqliteCommand trim, SqliteCommand state)
     {
+        long transactionStart = Stopwatch.GetTimestamp();
+
         using var transaction = _db.BeginTransaction();
 
         state.Transaction = transaction;
@@ -366,9 +378,18 @@ public sealed class DeliveryHistory : IAsyncDisposable
             trim.ExecuteNonQuery();
         }
 
+        long commitStart = Stopwatch.GetTimestamp();
+
         transaction.Commit();
 
+        long commitEnd = Stopwatch.GetTimestamp();
+
+        double commitDurationMs = Stopwatch.GetElapsedTime(commitStart, commitEnd).TotalMilliseconds;
+        double transactionDurationMs = Stopwatch.GetElapsedTime(transactionStart, commitEnd).TotalMilliseconds;
+
         Interlocked.Add(ref _pendingRetryCount, retryDelta);
+
+        return (transactionDurationMs, commitDurationMs);
     }
 
     public async ValueTask DisposeAsync()
@@ -380,5 +401,7 @@ public sealed class DeliveryHistory : IAsyncDisposable
         _retries.Writer.TryComplete();
 
         await _db.DisposeAsync();
+
+        _transactionMetrics.Dispose();
     }
 }

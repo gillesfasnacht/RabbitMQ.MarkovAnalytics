@@ -46,6 +46,7 @@ builder.Services.AddOpenTelemetry()
     .WithMetrics(metrics =>
     {
         metrics.AddMeter(ConsumerMetrics.MeterName);
+        metrics.AddMeter(SqliteTransactionMetrics.MeterName);
     });
 
 builder.Services.AddHostedService<ConsumerWorker>();
