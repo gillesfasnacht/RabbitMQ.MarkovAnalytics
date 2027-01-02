@@ -16,12 +16,7 @@
 
         public double ProbabilityOfWaitingAndAdmission => SumProbabilities(Parameters.ConsumerCount, Parameters.SystemCapacity - 1);
 
-        public double ProbabilityOfWaitingGivenAdmission =>
-            Math.Clamp(
-                ProbabilityOfWaitingAndAdmission /
-                ProbabilityOfAdmission,
-                0.0,
-                1.0);
+        public double ProbabilityOfWaitingGivenAdmission => Math.Clamp(ProbabilityOfWaitingAndAdmission / ProbabilityOfAdmission, 0.0, 1.0);
 
         public double ProbabilityOfEmptyQueue => GetQueueProbability(0);
 
@@ -63,9 +58,7 @@
 
             double capacity = c * mu;
 
-            int mode = lambda >= capacity
-                ? k
-                : Math.Min(k, (int)Math.Floor(lambda / mu));
+            int mode = lambda >= capacity ? k : Math.Min(k, (int)Math.Floor(lambda / mu));
 
             weights[mode] = 1.0;
 
@@ -138,7 +131,6 @@
             ArgumentOutOfRangeException.ThrowIfNegative(messageCount);
 
             int c = Parameters.ConsumerCount;
-
             int maxQueueLength = Parameters.SystemCapacity - c;
 
             if (messageCount == 0)
@@ -150,7 +142,7 @@
             {
                 return 0.0;
             }
-
+             
             return GetSystemProbability(c + messageCount);
         }
 
@@ -185,7 +177,7 @@
             return Math.Clamp(sum, 0.0, 1.0);
         }
 
-        private static void Validate(MmckParameters parameters)
+        internal static void Validate(MmckParameters parameters)
         {
             if (!double.IsFinite(parameters.OfferedArrivalRate) || parameters.OfferedArrivalRate < 0)
             {
