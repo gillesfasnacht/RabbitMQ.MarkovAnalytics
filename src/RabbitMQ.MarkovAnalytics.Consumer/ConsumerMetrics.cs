@@ -1,6 +1,7 @@
 ﻿using RabbitMQ.MarkovAnalytics.Consumer.Processing;
 using RabbitMQ.MarkovAnalytics.Messaging;
 using System.Diagnostics.Metrics;
+using System.Collections.Concurrent;
 
 namespace RabbitMQ.MarkovAnalytics.Consumer
 {
@@ -9,6 +10,10 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
         public const string MeterName = "RabbitMQ.MarkovAnalytics.Consumer";
 
         private readonly Meter _meter = new(MeterName);
+
+        private readonly ConcurrentDictionary<string, ConsumerSlotChannelMetrics> _slotChannels = new(StringComparer.Ordinal);
+
+        private readonly Histogram<double> _channelSlotDuration;
 
         public Counter<long> ReceivedMessages { get; }
 
@@ -108,6 +113,32 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
                 () => ServiceSlotSystemDepartures,
                 unit: "{message}",
                 description: "Total deliveries that have left the local processing slot system.");
+            _meter.CreateObservableGauge<long>(
+                "markov.consumer.service_slot.channel.state",
+                ObserveChannelStates,
+                unit: "{message}",
+                description: "Per-consumer callback population by processing state.");
+            _meter.CreateObservableGauge<long>(
+                "markov.consumer.service_slot.channel.capacity",
+                () => _slotChannels.Values.Select(channel =>
+                    new Measurement<long>(channel.Capacity, new KeyValuePair<string, object?>("consumer_name", channel.ConsumerName))),
+                unit: "{callback}");
+            _meter.CreateObservableCounter<long>(
+                "markov.consumer.service_slot.channel.arrivals",
+                () => ObserveChannelCounter(snapshot => snapshot.Arrivals),
+                unit: "{message}");
+            _meter.CreateObservableCounter<long>(
+                "markov.consumer.service_slot.channel.departures",
+                () => ObserveChannelCounter(snapshot => snapshot.Departures),
+                unit: "{message}");
+            _meter.CreateObservableCounter<long>(
+                "markov.consumer.service_slot.channel.aborted",
+                () => ObserveChannelCounter(snapshot => snapshot.Aborted),
+                unit: "{message}");
+            _channelSlotDuration = _meter.CreateHistogram<double>(
+                "markov.consumer.service_slot.channel.duration",
+                unit: "ms",
+                description: "Processing slot occupation duration per consumer.");
         }
 
         public ConsumerMetrics(DeliveryHistory history) : this()
@@ -170,6 +201,57 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
         {
             Interlocked.Decrement(ref _serviceSlotSystemMessages);
             Interlocked.Increment(ref _serviceSlotSystemDepartures);
+        }
+
+        public ConsumerSlotChannelMetrics RegisterServiceSlotChannel(string consumerName, int capacity)
+        {
+            return _slotChannels.GetOrAdd(consumerName, name => new ConsumerSlotChannelMetrics(name, capacity));
+        }
+
+        private IEnumerable<Measurement<long>> ObserveChannelStates()
+        {
+            foreach (var channel in _slotChannels.Values)
+            {
+                var snapshot = channel.Snapshot();
+
+                var consumerTag = new KeyValuePair<string, object?>("consumer_name", channel.ConsumerName);
+
+                yield return new Measurement<long>(
+                    snapshot.Waiting,
+                    consumerTag,
+                    new KeyValuePair<string, object?>("state", "waiting"));
+
+                yield return new Measurement<long>(
+                    snapshot.Busy,
+                    consumerTag,
+                    new KeyValuePair<string, object?>("state", "busy"));
+
+                yield return new Measurement<long>(
+                    snapshot.AfterSlot,
+                    consumerTag,
+                    new KeyValuePair<string, object?>("state", "after_slot"));
+
+                yield return new Measurement<long>(
+                    snapshot.Population,
+                    consumerTag,
+                    new KeyValuePair<string, object?>("state", "population"));
+            }
+        }
+
+        private IEnumerable<Measurement<long>> ObserveChannelCounter(Func<ConsumerSlotChannelSnapshot, long> selector)
+        {
+            foreach (var channel in _slotChannels.Values)
+            {
+                yield return new Measurement<long>(selector(channel.Snapshot()), new KeyValuePair<string, object?>("consumer_name", channel.ConsumerName));
+            }
+        }
+
+        public void RecordChannelSlotDuration(string consumerName, double durationMilliseconds, bool sampledAttempt)
+        {
+            _channelSlotDuration.Record(
+                durationMilliseconds,
+                new KeyValuePair<string, object?>("consumer_name", consumerName),
+                new KeyValuePair<string, object?>("kind", sampledAttempt ? "attempt" : "other"));
         }
     }
 }

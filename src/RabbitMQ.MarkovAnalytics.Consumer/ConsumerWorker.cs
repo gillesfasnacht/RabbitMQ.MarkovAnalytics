@@ -74,6 +74,8 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
             ushort concurrency = Math.Min((ushort)8, _options.Consumer.PrefetchCount);
 
+            var channelMetrics = metrics.RegisterServiceSlotChannel(consumerName, concurrency);
+
             await using var channel = await connection.CreateChannelAsync(
                 new CreateChannelOptions(false, false, consumerDispatchConcurrency: concurrency), stoppingToken);
 
@@ -97,6 +99,8 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
                 metrics.EnterServiceSlotSystem();
 
+                channelMetrics.Admit();
+
                 bool callbackAcquired = false;
                 bool slotAcquired = false;
 
@@ -114,11 +118,15 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
 
                     metrics.EnterServiceSlot();
 
+                    channelMetrics.AcquireSlot();
+
                     slotAcquired = true;
                 }
                 catch
                 {
                     metrics.LeaveServiceSlotSystem();
+
+                    channelMetrics.AbortBeforeSlot();
 
                     if (callbackAcquired)
                     {
@@ -148,9 +156,12 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
                     metrics.LeaveServiceSlot();
                     metrics.LeaveServiceSlotSystem();
 
+                    channelMetrics.ReleaseSlot();
+
                     processing.Release();
 
                     metrics.RecordServiceSlotDuration(durationMilliseconds, sampledAttempt);
+                    metrics.RecordChannelSlotDuration(consumerName, durationMilliseconds, sampledAttempt);
                 }
 
                 try
@@ -187,6 +198,8 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
                     }
                     finally
                     {
+                        channelMetrics.CompleteCallback();
+
                         callbacks.Release();
                     }
                 }
@@ -214,13 +227,12 @@ namespace RabbitMQ.MarkovAnalytics.Consumer
                 // Drain both processing and pending durable acknowledgements.
                 for (int i = 0; i < concurrency; i++)
                     await callbacks.WaitAsync(drain.Token);
+
                 callbacks.Release(concurrency);
 
                 if (channel.IsOpen)
                 {
-                    await channel.BasicCancelAsync(
-                        consumerTag,
-                        cancellationToken: drain.Token);
+                    await channel.BasicCancelAsync(consumerTag, cancellationToken: drain.Token);
                 }
             }
             catch (AlreadyClosedException ex) when (RabbitMqShutdown.IsExpected(ex, stoppingToken))
